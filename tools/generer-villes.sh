@@ -11,7 +11,7 @@ cd "$(dirname "$0")/.."
 
 VILLES="chambery albertville aix-les-bains annecy grenoble annemasse thonon-les-bains"
 # Genève : texte prêt dans tools/villes/geneve.sh, ajouter "geneve" à la liste quand on voudra publier la page.
-THEMES="plancher-chauffant"
+THEMES="plancher-chauffant prix"
 SITE="https://www.alpes-desembouage.fr"
 TODAY="$(date +%Y-%m-%d)"
 
