@@ -701,3 +701,6 @@ p { color: var(--gray-600); margin-bottom: 14px; }
 .footer-inner a { color: var(--white); text-decoration: underline; text-underline-offset: 2px; }
 
 .cookie-banner a { color: var(--white); text-decoration: underline; text-underline-offset: 2px; }
+
+/* Lien dans un texte (vers la page plancher chauffant, etc.) */
+.text-link { color: var(--orange-600); font-weight: 600; text-decoration: underline; text-underline-offset: 2px; }

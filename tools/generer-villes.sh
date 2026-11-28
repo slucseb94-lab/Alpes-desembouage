@@ -3,6 +3,7 @@
 #   - tools/ville-template.html : le modèle commun à toutes les pages
 #   - tools/villes/<ville>.sh   : le texte propre à chaque ville
 # Pour ajouter une ville : créer tools/villes/<ville>.sh, l'ajouter à la liste VILLES ci-dessous, relancer ce script.
+# Pages par thème (plancher chauffant…) : tools/theme-template.html + tools/themes/<thème>.sh et .html, liste THEMES.
 # Le script met aussi à jour sitemap.xml et la liste de villes de la page d'accueil (entre les repères VILLES).
 set -euo pipefail
 shopt -u patsub_replacement 2>/dev/null || true
@@ -10,6 +11,7 @@ cd "$(dirname "$0")/.."
 
 VILLES="chambery albertville aix-les-bains annecy grenoble annemasse thonon-les-bains"
 # Genève : texte prêt dans tools/villes/geneve.sh, ajouter "geneve" à la liste quand on voudra publier la page.
+THEMES="plancher-chauffant"
 SITE="https://www.alpes-desembouage.fr"
 TODAY="$(date +%Y-%m-%d)"
 
@@ -31,6 +33,9 @@ for slug in $VILLES; do
   HOME_LINKS+="          <a href=\"/desembouage-$slug/\">Désembouage à ${NOMS[$slug]}</a>"$'\n'
 done
 FOOTER_VILLES="${FOOTER_VILLES% · }"
+for theme in $THEMES; do
+  FOOTER_VILLES+=" · <a href=\"/desembouage-$theme/\">$( source "tools/themes/$theme.sh"; printf '%s' "$LIEN" )</a>"
+done
 
 for slug in $VILLES; do
   source "tools/villes/$slug.sh"
@@ -71,6 +76,30 @@ for slug in $VILLES; do
   echo "page créée : desembouage-$slug/index.html"
 done
 
+# Pages par thème
+THEME_TPL="$(cat tools/theme-template.html)"
+VILLES_LIENS="${HOME_LINKS%$'\n'}"
+for theme in $THEMES; do
+  source "tools/themes/$theme.sh"
+  CONTENU="$(cat "tools/themes/$theme.html")"
+  CONTENU="${CONTENU//'{{PROCESS}}'/$PROCESS}"
+
+  out="$THEME_TPL"
+  out="${out//'{{CONTENU}}'/$CONTENU}"
+  out="${out//'{{AVIS}}'/$AVIS}"
+  out="${out//'{{VILLES_LIENS}}'/$VILLES_LIENS}"
+  out="${out//'{{FOOTER_VILLES}}'/$FOOTER_VILLES}"
+  for var in TITLE DESC FIL H1 LEAD TRACK CTA_TITRE CONTACT_TITRE CONTACT_LEAD MESSAGE_EXEMPLE; do
+    marque="{{$var}}"
+    out="${out//"$marque"/${!var}}"
+  done
+  out="${out//'{{SLUG}}'/$theme}"
+
+  mkdir -p "desembouage-$theme"
+  printf '%s\n' "$out" > "desembouage-$theme/index.html"
+  echo "page créée : desembouage-$theme/index.html"
+done
+
 # Plan du site pour Google
 {
   echo '<?xml version="1.0" encoding="UTF-8"?>'
@@ -81,7 +110,7 @@ done
   echo "    <changefreq>monthly</changefreq>"
   echo "    <priority>1.0</priority>"
   echo "  </url>"
-  for slug in $VILLES; do
+  for slug in $THEMES $VILLES; do
     echo "  <url>"
     echo "    <loc>$SITE/desembouage-$slug/</loc>"
     echo "    <lastmod>$TODAY</lastmod>"
