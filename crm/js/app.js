@@ -1,7 +1,7 @@
 // CRM Alpes Désembouage — interface (routeur, vues, formulaires).
 (function () {
   const S = window.Store;
-  const APP_VERSION = '33 — iPhone : nb d’éléments';
+  const APP_VERSION = '34 — carte et adresses';
 
   // ================================================================ référentiels
   const STATUS = {
@@ -700,6 +700,7 @@
       if (opts.after) opts.after(res);
     });
     modal.showModal();
+    if (opts.fields.some((x) => x.name === 'address')) bindAddressAutocomplete(modal);
     const first = form.querySelector('input:not([type=hidden]), select, textarea');
     if (first && window.matchMedia('(min-width: 700px)').matches) first.focus();
   }
@@ -2394,6 +2395,7 @@
       pays.length ? paymentsList(pays) : empty('Aucun paiement enregistré.'),
       '<button class="btn btn-ghost btn-sm" data-action="collect" data-client="' + c.id + '">' + icon('card') + 'Encaisser</button>');
 
+    if (!['termine', 'perdu', 'indesirable'].includes(c.status) && !appts.some((a) => a.status !== 'annule' && new Date(a.start_at) > new Date())) html += card('Quand suis-je dans le coin ?', '<div id="nearby-box" data-client="' + c.id + '"><p class="muted small pad">Recherche de vos rendez-vous proches…</p></div>');
     if (S.isAdmin()) html += '<div class="span-2" id="client-visits" data-client="' + c.id + '" hidden></div>';
 
     html += '<section class="card span-2"><header class="card-head"><h3>Historique</h3></header>' +
@@ -2628,6 +2630,284 @@
     return html;
   }
 
+  // ================================================================ adresses (Base Adresse Nationale, via la Géoplateforme de l'IGN) et carte
+  // Service public gratuit, sans clé. Les positions trouvées sont gardées sur l'appareil (pas de changement de la base).
+  const GEO_API = 'https://data.geopf.fr/geocodage/search';
+  const GEO_BIAS = '&lat=45.6&lon=6.3'; // résultats proches de la Savoie en premier
+  const geoKey = (c) => [c.address, c.postal_code, c.city].map((x) => String(x || '').trim().toLowerCase()).join('|');
+  function geoCacheGet(k) { try { const v = localStorage.getItem('geo:' + k); return v == null ? undefined : JSON.parse(v); } catch (e) { return undefined; } }
+  function geoCacheSet(k, v) { try { localStorage.setItem('geo:' + k, JSON.stringify(v)); } catch (e) { /* stockage plein ou bloqué */ } }
+
+  async function geocodeClient(c) {
+    if (!c || (c.country && c.country !== 'FR')) return null;
+    if (!c.city && !c.postal_code && !c.address) return null;
+    const k = geoKey(c), hit = geoCacheGet(k);
+    if (hit !== undefined) return hit;
+    let out = null;
+    try {
+      const r = await fetch(GEO_API + '?limit=1&index=address' + GEO_BIAS + '&q=' + encodeURIComponent([c.address, c.postal_code, c.city].filter(Boolean).join(' ')));
+      if (!r.ok) { if (r.status === 400) geoCacheSet(k, null); return null; } // 400 : adresse trop courte / invalide
+      const f = ((await r.json()).features || [])[0];
+      if (f && f.properties.score >= 0.4) out = { lat: f.geometry.coordinates[1], lng: f.geometry.coordinates[0], city: f.properties.city || '', precise: ['housenumber', 'street'].includes(f.properties.type) };
+    } catch (e) { return null; } // hors connexion : on réessaiera plus tard
+    geoCacheSet(k, out);
+    return out;
+  }
+
+  // Plusieurs fiches à la fois (4 requêtes en parallèle) : Map id → position (ou null)
+  async function geocodeMany(list) {
+    const res = new Map(), queue = list.filter((c, i, a) => c && a.findIndex((x) => x.id === c.id) === i);
+    const worker = async () => { while (queue.length) { const c = queue.shift(); res.set(c.id, await geocodeClient(c)); } };
+    await Promise.all([1, 2, 3, 4].map(worker));
+    return res;
+  }
+
+  // Distance à vol d'oiseau en km
+  function km(a, b) {
+    const R = 6371, rad = (x) => x * Math.PI / 180;
+    const dLat = rad(b.lat - a.lat), dLng = rad(b.lng - a.lng);
+    const h = Math.sin(dLat / 2) ** 2 + Math.cos(rad(a.lat)) * Math.cos(rad(b.lat)) * Math.sin(dLng / 2) ** 2;
+    return 2 * R * Math.asin(Math.sqrt(h));
+  }
+  const kmText = (d) => (d < 1 ? '< 1 km' : Math.round(d) + ' km');
+
+  // ---------------------------------------------------------------- saisie d'adresse assistée (fiche client)
+  function bindAddressAutocomplete(root) {
+    const input = $('#f-address', root);
+    if (!input) return;
+    const cp = $('#f-postal_code', root), city = $('#f-city', root), country = $('#f-country', root);
+    input.setAttribute('autocomplete', 'off');
+    const box = document.createElement('div');
+    box.className = 'addr-suggest';
+    box.hidden = true;
+    input.parentNode.style.position = 'relative';
+    input.parentNode.appendChild(box);
+    let items = [], active = -1, timer = null, seq = 0;
+
+    const close = () => { box.hidden = true; active = -1; };
+    const pick = (f) => {
+      const p = f.properties;
+      input.value = p.type === 'municipality' ? '' : p.name;
+      if (cp) cp.value = p.postcode || '';
+      if (city) city.value = p.city || '';
+      if (country) country.value = 'FR';
+      geoCacheSet(geoKey({ address: input.value, postal_code: p.postcode, city: p.city }),
+        { lat: f.geometry.coordinates[1], lng: f.geometry.coordinates[0], city: p.city || '', precise: ['housenumber', 'street'].includes(p.type) });
+      close();
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    };
+    const show = () => {
+      if (!items.length) { close(); return; }
+      box.innerHTML = items.map((f, i) => '<button type="button" class="addr-item' + (i === active ? ' on' : '') + '" data-i="' + i + '"><b>' + esc(f.properties.name) + '</b><span>' +
+        esc([f.properties.postcode, f.properties.city].filter(Boolean).join(' ')) + (f.properties.context ? ' · ' + esc(String(f.properties.context).split(',')[1] || '') : '') + '</span></button>').join('') +
+        '<div class="addr-src">Adresses officielles (Base Adresse Nationale)</div>';
+      box.hidden = false;
+    };
+    box.addEventListener('mousedown', (e) => e.preventDefault()); // garde le focus dans le champ
+    box.addEventListener('click', (e) => { const b = e.target.closest('[data-i]'); if (b) pick(items[Number(b.dataset.i)]); });
+    input.addEventListener('input', () => {
+      clearTimeout(timer);
+      const q = input.value.trim();
+      if ((country && country.value !== 'FR') || q.length < 3) { items = []; close(); return; }
+      timer = setTimeout(async () => {
+        const my = ++seq;
+        try {
+          const r = await fetch(GEO_API + '?limit=6&autocomplete=1&index=address' + GEO_BIAS + '&q=' + encodeURIComponent(q));
+          const j = await r.json();
+          if (my !== seq) return;
+          items = (j.features || []).filter((f) => f.properties.score >= 0.3);
+          active = -1; show();
+        } catch (e) { items = []; close(); }
+      }, 220);
+    });
+    input.addEventListener('keydown', (e) => {
+      if (box.hidden) return;
+      if (e.key === 'ArrowDown') { e.preventDefault(); active = Math.min(items.length - 1, active + 1); show(); }
+      else if (e.key === 'ArrowUp') { e.preventDefault(); active = Math.max(0, active - 1); show(); }
+      else if (e.key === 'Enter' && active >= 0) { e.preventDefault(); pick(items[active]); }
+      else if (e.key === 'Escape') { e.stopPropagation(); e.preventDefault(); close(); }
+    });
+    input.addEventListener('blur', () => setTimeout(close, 150));
+  }
+
+  // ---------------------------------------------------------------- données communes carte / « dans le coin »
+  const DAY_COLORS = ['#8a94a3', '#1c74c4', '#0e8a8a', '#7c5cc4', '#1f9d55', '#c2410c', '#9a6b2f']; // dim, lun, mar, mer, jeu, ven, sam
+  const isMorning = (iso) => new Date(iso).getHours() < 12;
+  const upcomingAppts = (days, exceptClient) => {
+    const from = new Date(); from.setHours(0, 0, 0, 0);
+    const to = addDays(from, days);
+    return S.data.appointments.filter((a) => a.status !== 'annule' && a.client_id && a.client_id !== exceptClient && new Date(a.start_at) >= from && new Date(a.start_at) < to)
+      .sort((a, b) => a.start_at.localeCompare(b.start_at));
+  };
+  // Clients à caser : devis signés sans rendez-vous, et (option) devis envoyés en attente
+  function toPlanClients() {
+    const future = new Set(upcomingAppts(365).map((a) => a.client_id));
+    const signed = S.isAdmin() ? jobsList().filter((j) => j.stage === 'a_planifier' && j.c && j.c.id && !future.has(j.c.id)).map((j) => ({ c: j.c, kind: 'signe', amount: j.amount })) : [];
+    const ids = new Set(signed.map((x) => x.c.id));
+    const pending = S.data.clients.filter((c) => c.status === 'devis' && !future.has(c.id) && !ids.has(c.id)).map((c) => ({ c, kind: 'attente' }));
+    return signed.concat(pending);
+  }
+
+  // ---------------------------------------------------------------- fiche client : « Quand suis-je dans le coin ? »
+  async function loadNearby(box) {
+    const c = client(box.dataset.client);
+    if (!c) return;
+    const here = await geocodeClient(c);
+    if (!document.body.contains(box)) return;
+    if (!here) { box.innerHTML = '<p class="muted small pad">Adresse introuvable sur la carte : complétez la ville ou le code postal de la fiche pour voir vos rendez-vous proches.</p>'; return; }
+    const appts = upcomingAppts(45, c.id);
+    const pos = await geocodeMany(appts.map((a) => client(a.client_id)));
+    if (!document.body.contains(box)) return;
+    const days = {};
+    appts.forEach((a) => {
+      const p = pos.get(a.client_id);
+      const k = ymd(new Date(a.start_at));
+      const d = days[k] = days[k] || { k, best: null, am: false, pm: false };
+      if (isMorning(a.start_at)) d.am = true; else d.pm = true;
+      if (p) { const dist = km(here, p); if (!d.best || dist < d.best.dist) d.best = { dist, a, city: (client(a.client_id) || {}).city || p.city }; }
+    });
+    const near = Object.values(days).filter((d) => d.best && d.best.dist <= 35).sort((x, y) => x.k.localeCompare(y.k)).slice(0, 8);
+    const free = (d) => (!d.am ? 'matin libre' : !d.pm ? 'après-midi libre' : 'journée déjà chargée');
+    box.innerHTML = near.length
+      ? '<div class="list">' + near.map((d) => {
+        const date = parseYmd(d.k), half = !d.am ? 'am' : !d.pm ? 'pm' : '';
+        return '<div class="row near-row"><div class="row-main"><div class="row-title">' + esc(date.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' })) + '</div>' +
+          '<div class="row-sub">Vous êtes à <b>' + esc(d.best.city || 'proximité') + '</b> (' + kmText(d.best.dist) + ') ' + (isMorning(d.best.a.start_at) ? 'le matin' : 'l’après-midi') +
+          ' · <span class="' + (half ? 'ok' : 'warn') + '">' + free(d) + '</span></div></div>' +
+          (half && S.isAdmin() ? '<button class="btn btn-ghost btn-sm" data-action="new-appt-near" data-client="' + c.id + '" data-day="' + d.k + '" data-half="' + half + '">' + icon('plus') + (half === 'am' ? 'RDV 8h' : 'RDV 13h') + '</button>' : '') + '</div>';
+      }).join('') + '</div><p class="muted small pad">Distances à vol d’oiseau depuis ' + esc(here.city || 'l’adresse du client') + ', sur vos 45 prochains jours. <a class="link" href="#/carte">Voir la carte</a></p>'
+      : '<p class="muted small pad">Aucun rendez-vous prévu à moins de 35 km dans les 45 prochains jours. <a class="link" href="#/carte">Voir la carte</a></p>';
+  }
+
+  // ---------------------------------------------------------------- onglet « Carte »
+  let leafletP = null;
+  function loadLeaflet() {
+    if (window.L) return Promise.resolve();
+    if (!leafletP) {
+      leafletP = new Promise((resolve, reject) => {
+        const css = document.createElement('link');
+        css.rel = 'stylesheet'; css.href = 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.css';
+        document.head.appendChild(css);
+        const s = document.createElement('script');
+        s.src = 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.min.js';
+        s.onload = resolve;
+        s.onerror = () => { leafletP = null; reject(new Error('Carte indisponible (pas de connexion ?)')); };
+        document.head.appendChild(s);
+      });
+    }
+    return leafletP;
+  }
+
+  const MAP_RANGES = { '14': ['14 jours', 0, 14], 'semaine': ['Cette semaine', null, null], 'suivante': ['Semaine prochaine', null, null], '30': ['30 jours', 0, 30] };
+  function mapRange(key) {
+    const today = new Date(); today.setHours(0, 0, 0, 0);
+    if (key === 'semaine' || key === 'suivante') {
+      const monday = addDays(today, -((today.getDay() + 6) % 7));
+      const start = key === 'semaine' ? today : addDays(monday, 7);
+      return [start, addDays(monday, key === 'semaine' ? 7 : 14)];
+    }
+    const r = MAP_RANGES[key] || MAP_RANGES['14'];
+    return [addDays(today, r[1]), addDays(today, r[2])];
+  }
+
+  function viewMap(params) {
+    const r = MAP_RANGES[params.get('r')] ? params.get('r') : '14';
+    let html = pageHead('Carte', 'Vos rendez-vous et les clients à caser, pour grouper les interventions par secteur');
+    html += '<div class="chips" style="margin-bottom:12px">' + Object.entries(MAP_RANGES).map(([k, v]) => '<a class="chip' + (k === r ? ' on' : '') + '" href="#/carte?r=' + k + '">' + v[0] + '</a>').join('') + '</div>';
+    html += '<div class="map-layout"><section class="card flush map-card"><div id="map-box" data-range="' + r + '"><p class="muted pad">Chargement de la carte…</p></div></section>' +
+      '<aside class="card map-side"><div class="map-toggles">' +
+      '<label><input type="checkbox" data-layer="appts" checked> Rendez-vous</label>' +
+      '<label><input type="checkbox" data-layer="signe" checked> <i class="dot" style="--c:#f0752c"></i>Devis signés à planifier</label>' +
+      '<label><input type="checkbox" data-layer="attente" checked> <i class="dot" style="--c:#b8c0cc"></i>Devis en attente</label></div>' +
+      '<button class="btn btn-ghost btn-sm" data-map="me">' + icon('pin') + 'Autour de moi</button>' +
+      '<div id="map-days"></div><div id="map-near"></div></aside></div>';
+    return html;
+  }
+
+  async function initMap(box) {
+    try { await loadLeaflet(); } catch (e) { box.innerHTML = '<p class="error pad">' + esc(e.message) + '</p>'; return; }
+    const [from, to] = mapRange(box.dataset.range);
+    const appts = S.data.appointments.filter((a) => a.status !== 'annule' && a.client_id && new Date(a.start_at) >= from && new Date(a.start_at) < to).sort((a, b) => a.start_at.localeCompare(b.start_at));
+    const plan = toPlanClients();
+    box.innerHTML = '<p class="muted pad">Placement des adresses…</p>';
+    const pos = await geocodeMany(appts.map((a) => client(a.client_id)).concat(plan.map((x) => x.c)));
+    if (!document.body.contains(box)) return;
+    box.innerHTML = '';
+    const map = L.map(box, { scrollWheelZoom: true }).setView([45.6154, 6.2872], 9);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 18, attribution: '© OpenStreetMap' }).addTo(map);
+    const layers = { appts: L.layerGroup().addTo(map), signe: L.layerGroup().addTo(map), attente: L.layerGroup().addTo(map) };
+    const bounds = [], missing = [];
+    const nav = (p) => '<a href="https://www.google.com/maps/dir/?api=1&destination=' + p.lat + ',' + p.lng + '" target="_blank" rel="noopener">Itinéraire</a> · <a href="https://waze.com/ul?ll=' + p.lat + ',' + p.lng + '&navigate=yes" target="_blank" rel="noopener">Waze</a>';
+    const els = (c) => { const e = elementsToClean(c); return e ? ' · ' + esc(e.short) : ''; };
+
+    const byDay = {};
+    appts.forEach((a) => {
+      const c = client(a.client_id), p = pos.get(a.client_id), d = new Date(a.start_at), k = ymd(d);
+      (byDay[k] = byDay[k] || []).push(a);
+      if (!p) { missing.push(c); return; }
+      const color = DAY_COLORS[d.getDay()];
+      const icn = L.divIcon({ className: '', html: '<span class="map-pin" style="--c:' + color + '">' + d.getDate() + '</span>', iconSize: [30, 30], iconAnchor: [15, 15] });
+      L.marker([p.lat, p.lng], { icon: icn }).addTo(layers.appts).bindPopup('<b>' + esc(c.name) + '</b><br>' + esc(d.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' })) + ' à ' + esc(fmtTime(a.start_at)) +
+        '<br>' + esc(APPT_TYPES[a.type] || 'Rendez-vous') + els(c) + '<br>' + esc(fullAddress(c)) + '<br><a href="#/clients/' + c.id + '">Fiche</a> · ' + nav(p));
+      bounds.push([p.lat, p.lng]);
+    });
+    plan.forEach((x) => {
+      const p = pos.get(x.c.id);
+      if (!p) { missing.push(x.c); return; }
+      const color = x.kind === 'signe' ? '#f0752c' : '#b8c0cc';
+      L.circleMarker([p.lat, p.lng], { radius: 8, color: '#fff', weight: 2, fillColor: color, fillOpacity: 0.95 }).addTo(layers[x.kind])
+        .bindPopup('<b>' + esc(x.c.name) + '</b><br>' + (x.kind === 'signe' ? 'Devis signé — à planifier' : 'Devis envoyé — en attente') + els(x.c) + '<br>' + esc(fullAddress(x.c)) +
+          '<br><a href="#/clients/' + x.c.id + '">Fiche</a> · ' + nav(p));
+      bounds.push([p.lat, p.lng]);
+    });
+    if (bounds.length) map.fitBounds(bounds, { padding: [30, 30], maxZoom: 12 });
+    setTimeout(() => map.invalidateSize(), 50);
+
+    document.querySelectorAll('[data-layer]').forEach((cb) => cb.addEventListener('change', () => {
+      const g = layers[cb.dataset.layer];
+      if (cb.checked) g.addTo(map); else map.removeLayer(g);
+    }));
+
+    // Clients à caser les plus proches d'un ensemble de points
+    const nearList = (title, points) => {
+      const rows = plan.map((x) => { const p = pos.get(x.c.id); if (!p) return null; return { x, p, dist: Math.min(...points.map((q) => km(q, p))) }; })
+        .filter((r) => r && r.dist <= 40).sort((a, b) => a.dist - b.dist).slice(0, 10);
+      $('#map-near').innerHTML = '<h4 class="map-h">' + esc(title) + '</h4>' + (rows.length ? rows.map((r) =>
+        '<a class="near-item" href="#/clients/' + r.x.c.id + '"><i class="dot" style="--c:' + (r.x.kind === 'signe' ? '#f0752c' : '#b8c0cc') + '"></i><span><b>' + esc(r.x.c.name) + '</b> · ' + esc(r.x.c.city || r.p.city || '') + els(r.x.c) + '</span><em>' + kmText(r.dist) + '</em></a>').join('')
+        : '<p class="muted small">Aucun client à caser à moins de 40 km.</p>');
+    };
+
+    // Légende : un jour = une couleur ; cliquer un jour zoome dessus et liste les clients à caser autour
+    $('#map-days').innerHTML = '<h4 class="map-h">Vos journées</h4>' + (Object.keys(byDay).length ? Object.entries(byDay).map(([k, list]) => {
+      const d = parseYmd(k);
+      const towns = [...new Set(list.map((a) => (client(a.client_id) || {}).city).filter(Boolean))].join(', ');
+      const am = list.some((a) => isMorning(a.start_at)), pm = list.some((a) => !isMorning(a.start_at));
+      return '<button class="map-day" data-day="' + k + '"><span class="map-pin sm" style="--c:' + DAY_COLORS[d.getDay()] + '">' + d.getDate() + '</span><span><b>' + esc(d.toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short' })) + '</b> · ' + esc(towns || '—') +
+        '<small>' + (!am ? 'matin libre' : !pm ? 'après-midi libre' : 'journée pleine') + '</small></span></button>';
+    }).join('') : '<p class="muted small">Aucun rendez-vous sur cette période.</p>') +
+      (missing.length ? '<p class="muted small">Non placés (adresse incomplète) : ' + missing.map((c) => '<a class="link" href="#/clients/' + c.id + '">' + esc(c.name) + '</a>').join(', ') + '</p>' : '');
+    document.querySelectorAll('.map-day').forEach((b) => b.addEventListener('click', () => {
+      document.querySelectorAll('.map-day').forEach((x) => x.classList.toggle('on', x === b));
+      const pts = byDay[b.dataset.day].map((a) => pos.get(a.client_id)).filter(Boolean);
+      if (!pts.length) return;
+      map.fitBounds(pts.map((p) => [p.lat, p.lng]), { padding: [60, 60], maxZoom: 11 });
+      nearList('À caser près du ' + parseYmd(b.dataset.day).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric' }), pts);
+    }));
+
+    const me = $('[data-map="me"]');
+    if (me) me.addEventListener('click', () => {
+      if (!navigator.geolocation) { toast('Position indisponible sur cet appareil', true); return; }
+      me.disabled = true;
+      navigator.geolocation.getCurrentPosition((g) => {
+        me.disabled = false;
+        const p = { lat: g.coords.latitude, lng: g.coords.longitude };
+        L.circleMarker([p.lat, p.lng], { radius: 9, color: '#fff', weight: 3, fillColor: '#145a9e', fillOpacity: 1 }).addTo(map).bindPopup('Vous êtes ici').openPopup();
+        map.setView([p.lat, p.lng], 11);
+        nearList('À caser autour de vous', [p]);
+      }, () => { me.disabled = false; toast('Autorisez la localisation pour utiliser « Autour de moi »', true); }, { enableHighAccuracy: false, timeout: 10000 });
+    });
+  }
+
   // ================================================================ routeur
   const view = () => $('#view');
 
@@ -2652,6 +2932,7 @@
       else if (section === 'devis') html = viewQuoteEditor(parts[1] === 'nouveau' ? null : parts[1], params);
       else if (section === 'factures') html = viewInvoices(params);
       else if (section === 'synthese') html = viewSynthese(params);
+      else if (section === 'carte') html = viewMap(params);
       else if (section === 'pub') html = viewAds(params);
       else if (section === 'chantiers') html = viewJobs(params);
       else if (section === 'facture') html = viewInvoiceEditor(parts[1] === 'nouvelle' ? null : parts[1], params);
@@ -2671,7 +2952,7 @@
     window.scrollTo(0, sameRoute ? scroll : 0);
     document.querySelectorAll('.nav a').forEach((a) => {
       const target = a.getAttribute('href').slice(2).split('/')[0];
-      a.classList.toggle('on', target === section || (target === '' && !['agenda', 'clients', 'pipeline', 'site', 'equipe', 'reglages', 'rdv', 'devis', 'factures', 'facture', 'synthese', 'pub', 'chantiers'].includes(section)) || (target === 'agenda' && section === 'rdv') || (target === 'clients' && section === 'devis') || (target === 'factures' && section === 'facture'));
+      a.classList.toggle('on', target === section || (target === '' && !['agenda', 'clients', 'pipeline', 'site', 'equipe', 'reglages', 'rdv', 'devis', 'factures', 'facture', 'synthese', 'carte', 'pub', 'chantiers'].includes(section)) || (target === 'agenda' && section === 'rdv') || (target === 'clients' && section === 'devis') || (target === 'factures' && section === 'facture'));
     });
     bindView();
   }
@@ -2679,7 +2960,7 @@
   function renderShell() {
     const admin = S.isAdmin();
     const items = [['', 'home', 'Accueil'], ['agenda', 'calendar', 'Agenda'], ['clients', 'users', 'Clients']];
-    if (admin) items.push(['pipeline', 'columns', 'Pipeline'], ['chantiers', 'tool', 'Chantiers'], ['factures', 'doc', 'Factures'], ['synthese', 'euro', 'Synthèse'], ['pub', 'chart', 'Publicité'], ['site', 'chart', 'Site web'], ['equipe', 'team', 'Équipe']);
+    if (admin) items.push(['pipeline', 'columns', 'Pipeline'], ['chantiers', 'tool', 'Chantiers'], ['carte', 'pin', 'Carte'], ['factures', 'doc', 'Factures'], ['synthese', 'euro', 'Synthèse'], ['pub', 'chart', 'Publicité'], ['site', 'chart', 'Site web'], ['equipe', 'team', 'Équipe']);
     items.push(['reglages', 'settings', 'Réglages']);
     document.getElementById('app').innerHTML =
       '<aside class="sidebar"><div class="brand"><img src="icons/icon.svg" alt=""><div><b>Alpes Désembouage</b><span>CRM</span></div></div>' +
@@ -2750,6 +3031,10 @@
     document.querySelectorAll('tr[data-href]').forEach((tr) => tr.addEventListener('click', () => { location.hash = tr.dataset.href; }));
     const siteBox = $('#site-stats');
     if (siteBox) loadSiteStats(siteBox);
+    const nearBox = $('#nearby-box');
+    if (nearBox) loadNearby(nearBox);
+    const mapBox = $('#map-box');
+    if (mapBox) initMap(mapBox);
     const visitsBox = $('#client-visits');
     if (visitsBox) loadClientVisits(visitsBox);
     const search = $('#client-search');
@@ -2871,6 +3156,7 @@
     'new-client': () => editClient(),
     'edit-client': (el) => editClient(client(el.dataset.client)),
     'new-appt': (el) => editAppointment(null, el.dataset.client ? { client_id: el.dataset.client } : null),
+    'new-appt-near': (el) => { const d = parseYmd(el.dataset.day); d.setHours(el.dataset.half === 'pm' ? 13 : 8, 0, 0, 0); editAppointment(null, { client_id: el.dataset.client, start_at: d.toISOString() }); },
     'new-appt-day': (el) => { const d = parseYmd(el.dataset.day); d.setHours(9, 0, 0, 0); editAppointment(null, { start_at: d.toISOString() }); },
     'edit-appt': (el) => editAppointment(S.data.appointments.find((a) => a.id === el.dataset.appt)),
     'new-quote': (el) => editQuote(null, el.dataset.client),
