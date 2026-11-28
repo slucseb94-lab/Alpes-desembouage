@@ -35,7 +35,7 @@ FOOTER_VILLES="${FOOTER_VILLES% · }"
 for slug in $VILLES; do
   source "tools/villes/$slug.sh"
   CODE="${DEPT#*(}"; CODE="${CODE%)}"
-  TITLE="Désembouage à $NOM ($CODE) | Alpes Désembouage"
+  TITLE="Désembouage $NOM ($CODE) : devis gratuit sous 24h"
 
   COMMUNES_HTML=""
   IFS=',' read -ra LIST <<< "$COMMUNES"
