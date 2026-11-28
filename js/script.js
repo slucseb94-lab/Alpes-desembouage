@@ -58,6 +58,10 @@ form.addEventListener('submit', async (e) => {
 
     if (response.ok || crmOk) {
       if (window.adTrack) window.adTrack('form_submit', 'contact', { phone: data.get('phone') || '', email: data.get('email') || '' });
+      // Conversion Google Ads « Envoi de formulaire de lead » (pas pour les robots qui remplissent le champ piège).
+      if (typeof gtag === 'function' && !data.get('_gotcha')) {
+        gtag('event', 'conversion', { send_to: 'AW-17701413702/wpoICIaty9AcEMbG2PhB' });
+      }
       note.textContent = 'Message envoyé, merci ! Nous vous recontactons rapidement.';
       note.style.color = '#1d8a4c';
       form.reset();
@@ -75,28 +79,28 @@ const cookieBanner = document.getElementById('cookie-banner');
 const cookieAccept = document.getElementById('cookie-accept');
 const cookieDecline = document.getElementById('cookie-decline');
 const consentChoice = localStorage.getItem('cookie-consent');
+// Version 2 : le bandeau annonce aussi la mesure des annonces Google Ads. Un accord donné avant
+// ne vaut que pour la mesure d'audience : on repose alors la question.
+const CONSENT_VERSION = '2';
+const consentIsCurrent = localStorage.getItem('cookie-consent-version') === CONSENT_VERSION;
 
-function applyConsent(granted) {
+function applyConsent(granted, ads) {
   if (typeof gtag === 'function') {
-    gtag('consent', 'update', { analytics_storage: granted ? 'granted' : 'denied' });
+    const adState = granted && ads ? 'granted' : 'denied';
+    gtag('consent', 'update', { analytics_storage: granted ? 'granted' : 'denied', ad_storage: adState, ad_user_data: adState });
   }
   document.dispatchEvent(new CustomEvent('ad:consent', { detail: { granted: granted } }));
 }
 
-if (consentChoice) {
-  applyConsent(consentChoice === 'granted');
-} else {
-  cookieBanner.hidden = false;
+if (consentChoice) applyConsent(consentChoice === 'granted', consentIsCurrent);
+if (!consentChoice || (consentChoice === 'granted' && !consentIsCurrent)) cookieBanner.hidden = false;
+
+function chooseConsent(granted) {
+  localStorage.setItem('cookie-consent', granted ? 'granted' : 'denied');
+  localStorage.setItem('cookie-consent-version', CONSENT_VERSION);
+  applyConsent(granted, true);
+  cookieBanner.hidden = true;
 }
 
-cookieAccept.addEventListener('click', () => {
-  localStorage.setItem('cookie-consent', 'granted');
-  applyConsent(true);
-  cookieBanner.hidden = true;
-});
-
-cookieDecline.addEventListener('click', () => {
-  localStorage.setItem('cookie-consent', 'denied');
-  applyConsent(false);
-  cookieBanner.hidden = true;
-});
+cookieAccept.addEventListener('click', () => chooseConsent(true));
+cookieDecline.addEventListener('click', () => chooseConsent(false));
