@@ -63,8 +63,9 @@
         'Le taux réduit de TVA de ' + rate + ' % s\'applique aux travaux réalisés dans des locaux d\'habitation achevés depuis plus de deux ans, sur attestation du Client figurant au devis. En cas de déclaration inexacte, le Client reste redevable du complément de TVA et des éventuelles pénalités.'
       ]],
       ['Article 6 — Paiement', [
-        'Aucun acompte n\'est demandé. Le prix est payable à la fin de l\'intervention, par chèque, virement bancaire, carte bancaire (lorsque ce moyen est proposé) ou en espèces dans la limite fixée par la loi.',
-        'Lorsque le contrat est conclu au domicile du Client (contrat hors établissement), aucun paiement ne peut être reçu avant l\'expiration d\'un délai de sept jours à compter de sa conclusion (article L221-10 du Code de la consommation) ; le règlement intervient alors au plus tôt à l\'issue de ce délai.',
+        'Un acompte de trente pour cent (30 %) du prix TTC peut être demandé à la signature du devis. Le solde, ou la totalité du prix si aucun acompte n\'a été demandé, est payable à la fin de l\'intervention, par chèque, virement bancaire, carte bancaire (lorsque ce moyen est proposé) ou en espèces dans la limite fixée par la loi.',
+        'En cas d\'exercice du droit de rétractation dans les conditions de l\'article 7, l\'acompte versé est intégralement remboursé. En dehors de ce cas, l\'acompte reste acquis au Prestataire si le Client annule l\'intervention après l\'expiration du délai de rétractation, sauf faute du Prestataire ou cas de force majeure.',
+        'Lorsque le contrat est conclu au domicile du Client (contrat hors établissement), aucun paiement, y compris l\'acompte, ne peut être reçu avant l\'expiration d\'un délai de sept jours à compter de sa conclusion (article L221-10 du Code de la consommation) ; le règlement intervient alors au plus tôt à l\'issue de ce délai.',
         'En cas de retard de paiement, les sommes dues portent intérêt au taux légal à compter de la mise en demeure adressée au Client.'
       ]],
       ['Article 7 — Droit de rétractation (clients consommateurs)', [

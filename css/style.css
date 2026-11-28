@@ -698,3 +698,4 @@ p { color: var(--gray-600); margin-bottom: 14px; }
 
 .footer-cities { padding-bottom: 18px; font-size: 0.85rem; color: rgba(255,255,255,0.75); }
 .footer-cities a { color: var(--white); text-decoration: underline; text-underline-offset: 2px; margin: 0 4px; }
+.footer-inner a { color: var(--white); text-decoration: underline; text-underline-offset: 2px; }
