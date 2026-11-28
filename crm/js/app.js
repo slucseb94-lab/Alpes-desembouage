@@ -1,7 +1,7 @@
 // CRM Alpes Désembouage — interface (routeur, vues, formulaires).
 (function () {
   const S = window.Store;
-  const APP_VERSION = '32 — CGV prêtes';
+  const APP_VERSION = '33 — iPhone : nb d’éléments';
 
   // ================================================================ référentiels
   const STATUS = {
@@ -485,14 +485,38 @@
   let calExternal = {}; // événements notés sur l'iPhone, pas encore reliés au CRM
   const calPulled = {};
 
+  // Nombre d'éléments à désembouer : devis (accepté, sinon le plus récent) en priorité, sinon la fiche client.
+  // Renvoie { long: '9 radiateurs et 6 boucles de plancher chauffant', short: '9 rad. + 6 boucles' } ou null.
+  function elementsToClean(c) {
+    if (!c || !c.id) return null;
+    const qs = S.data.quotes.filter((q) => q.client_id === c.id && q.status !== 'refuse')
+      .sort((x, y) => (x.status === 'accepte') - (y.status === 'accepte') || String(x.created_at).localeCompare(String(y.created_at)));
+    let rad = 0, loops = 0;
+    const q = qs[qs.length - 1];
+    const fromQuote = q ? quoteElements(q, Object.assign({}, c, { radiators_count: 0 })) : '';
+    const m = /^\d/.test(fromQuote) ? fromQuote : '';
+    if (m) {
+      const r = m.match(/(\d+)\s+radiateur/), b = m.match(/(\d+)\s+boucle/);
+      if (r) rad = Number(r[1]);
+      if (b) loops = Number(b[1]);
+      if (!r && !b) { const n = Number(m.match(/^\d+/)[0]); if (/plancher/.test(m)) loops = n; else rad = n; }
+    } else { rad = Number(c.radiators_count) || 0; loops = Number(c.loops_count) || 0; }
+    if (!rad && !loops) return null;
+    return {
+      long: [rad ? plural(rad, 'radiateur', 'radiateurs') : '', loops ? plural(loops, 'boucle de plancher chauffant', 'boucles de plancher chauffant') : ''].filter(Boolean).join(' et '),
+      short: [rad ? rad + ' rad.' : '', loops ? plural(loops, 'boucle', 'boucles') : ''].filter(Boolean).join(' + ')
+    };
+  }
+
   function calEvent(a) {
     const c = client(a.client_id) || {};
     const start = new Date(a.start_at), end = new Date(start.getTime() + (Number(a.duration_min) || 60) * 60000);
+    const el = elementsToClean(c);
     return {
       crm_id: a.id, gcal_id: a.gcal_event_id || null,
-      title: (a.status === 'termine' ? '✓ ' : '') + (APPT_TYPES[a.type] || 'Rendez-vous') + ' — ' + (c.name || 'Client'),
+      title: (a.status === 'termine' ? '✓ ' : '') + (APPT_TYPES[a.type] || 'Rendez-vous') + ' — ' + (c.name || 'Client') + (el ? ' (' + el.short + ')' : ''),
       start: start.toISOString(), end: end.toISOString(), location: fullAddress(c),
-      description: [c.phone ? 'Tél. ' + c.phone : '', 'Statut : ' + (APPT_STATUS[a.status] || {}).label, a.notes ? 'Consignes : ' + a.notes : '',
+      description: [el ? 'À désembouer : ' + el.long : '', c.phone ? 'Tél. ' + c.phone : '', 'Statut : ' + (APPT_STATUS[a.status] || {}).label, a.notes ? 'Consignes : ' + a.notes : '',
         'Fiche CRM : ' + location.origin + location.pathname.replace(/index\.html$/, '') + '#/clients/' + c.id].filter(Boolean).join('\n')
     };
   }
