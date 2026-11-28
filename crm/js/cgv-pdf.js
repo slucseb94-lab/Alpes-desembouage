@@ -30,8 +30,8 @@
       ', exerçant sous le nom commercial « ' + co.name + ' »';
     const contact = safe(co.address).replace(/\n/g, ', ') + ' — tél. ' + co.phone + ' — ' + co.email;
     const med = co.mediator_name
-      ? 'le médiateur de la consommation suivant : ' + co.mediator_name + (co.mediator_url ? ' — ' + co.mediator_url : '') + (co.mediator_address ? ' — ' + co.mediator_address : '') + '.'
-      : 'un médiateur de la consommation, dont les coordonnées sont communiquées au Client sur simple demande.';
+      ? 'au médiateur de la consommation suivant : ' + co.mediator_name + (co.mediator_url ? ' — ' + co.mediator_url : '') + (co.mediator_address ? ' — ' + co.mediator_address : '') + '.'
+      : 'à un médiateur de la consommation, dont les coordonnées sont communiquées au Client sur simple demande.';
     const days = Number(co.validity_days) || 30;
     const rate = Number(co.vat_rate) || 10;
 
@@ -106,7 +106,7 @@
       ]],
       ['Article 14 — Réclamations et médiation', [
         'Toute réclamation doit d\'abord être adressée au Prestataire par écrit (courrier ou e-mail) afin de rechercher une solution amiable.',
-        'À défaut d\'accord dans un délai de deux mois, le Client consommateur peut recourir gratuitement à ' + med + ' Le recours à la médiation doit intervenir dans un délai d\'un an à compter de la réclamation écrite adressée au Prestataire.'
+        'À défaut d\'accord dans un délai de deux mois, le Client consommateur peut recourir gratuitement ' + med + ' Le recours à la médiation doit intervenir dans un délai d\'un an à compter de la réclamation écrite adressée au Prestataire.'
       ]],
       ['Article 15 — Droit applicable et litiges', [
         'Les présentes CGV sont soumises au droit français. À défaut de solution amiable, le Client consommateur peut saisir, à son choix, la juridiction du lieu où il demeurait au moment de la conclusion du contrat, du lieu d\'exécution de la prestation, ou celle désignée par les règles de droit commun.'
