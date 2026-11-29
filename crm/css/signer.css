@@ -40,3 +40,4 @@ main { max-width: 760px; margin: 0 auto; padding: 20px 16px calc(40px + env(safe
 .retract b { color: var(--blue-900); }
 .retract p { margin: 0; color: var(--muted); }
 .retract .check-line { font-size: 14px; }
+.check-line .link { padding: 0; text-decoration: underline; font-weight: 600; }

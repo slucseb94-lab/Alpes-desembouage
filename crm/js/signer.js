@@ -65,12 +65,24 @@
     main.innerHTML = '<section class="card center ' + (kind || '') + '"><h1>' + esc(title) + '</h1><p>' + text + '</p></section>';
   }
 
-  async function renderPdf(bytes, container) {
+  async function openPdf(bytes) {
     pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
-    const pdf = await pdfjsLib.getDocument({ data: bytes.slice(0) }).promise;
+    return pdfjsLib.getDocument({ data: bytes.slice(0) }).promise;
+  }
+
+  // Première page des CGV jointes au devis (repérée par son titre), ou 0 si on ne la trouve pas
+  async function cgvStartPage(pdf) {
+    for (let n = 2; n <= pdf.numPages; n++) {
+      const text = (await (await pdf.getPage(n)).getTextContent()).items.map((i) => i.str).join(' ').slice(0, 600);
+      if (/conditions\s+g[ée]n[ée]rales\s+de\s+vente/i.test(text)) return n;
+    }
+    return 0;
+  }
+
+  async function renderPdf(pdf, container, from, to) {
     const width = container.clientWidth;
     const ratio = Math.min(window.devicePixelRatio || 1, 2);
-    for (let n = 1; n <= pdf.numPages; n++) {
+    for (let n = from || 1; n <= (to || pdf.numPages); n++) {
       const page = await pdf.getPage(n);
       const base = page.getViewport({ scale: 1 });
       const vp = page.getViewport({ scale: (width / base.width) * ratio });
@@ -148,14 +160,15 @@
     main.innerHTML =
       '<section class="intro"><h1>Votre devis' + (info.reference ? ' n° ' + esc(info.reference) : '') + '</h1>' +
       '<p>Bonjour ' + esc(info.client_name) + ', voici votre devis' + (info.amount ? ' d\'un montant de <b>' + esc(money(info.amount)) + ' TTC</b>' : '') +
-      (info.with_cgv ? ', suivi de nos <b>conditions générales de vente</b>' : '') + '. ' +
-      'Prenez le temps de ' + (info.with_cgv ? 'les' : 'le') + ' lire, puis signez en bas de page.</p></section>' +
+      '. Prenez le temps de le lire, puis signez en bas de page.</p></section>' +
       '<section class="doc" id="doc"><p class="loading">Affichage du devis…</p></section>' +
+      (info.with_cgv ? '<p class="center" id="cgv-line" hidden><button class="link" type="button" id="cgv-toggle">Lire les conditions générales de vente</button></p>' +
+        '<section class="doc" id="cgv-doc" hidden></section>' : '') +
       '<p class="center"><button class="link" id="dl-orig">Télécharger le devis (PDF)</button></p>' +
       '<form class="card sign" id="sign-form">' +
       '<h2>Signature</h2>' +
       '<label class="field"><span>Nom et prénom du signataire</span><input name="name" required autocomplete="name" value="' + esc(info.client_name || '') + '"></label>' +
-      '<label class="check-line"><input type="checkbox" name="consent" required><span>' + (info.with_cgv ? 'J\'ai lu le devis et les conditions générales de vente, et je les accepte sans réserve.' : 'J\'ai lu le devis et je l\'accepte sans réserve.') + ' <b>Bon pour accord.</b></span></label>' +
+      '<label class="check-line"><input type="checkbox" name="consent" required><span>' + (info.with_cgv ? 'J\'ai lu le devis et j\'accepte les <button class="link" type="button" data-cgv>conditions générales de vente</button>, sans réserve.' : 'J\'ai lu le devis et je l\'accepte sans réserve.') + ' <b>Bon pour accord.</b></span></label>' +
       '<div class="retract"><b>Délai de rétractation</b><p>Vous disposez de 14 jours après la signature pour vous rétracter, sans frais' +
         (info.with_cgv ? ' (formulaire en annexe des conditions générales de vente)' : '') + '. Sans demande de votre part, l\'intervention aura lieu après ce délai.</p>' +
         '<label class="check-line"><input type="checkbox" name="early_start"><span>Je demande expressément que l\'intervention puisse avoir lieu <b>avant la fin du délai de rétractation</b>, et je reconnais perdre mon droit de rétractation une fois la prestation entièrement exécutée.</span></label></div>' +
@@ -171,8 +184,25 @@
       bytes = await api.pdf(info.pdf_path);
       hash = await SignedPdf.sha256Hex(bytes);
       const doc = document.getElementById('doc');
+      const pdf = await openPdf(bytes);
+      // Le document signé reste « devis + CGV » (même empreinte), mais seules les pages du devis
+      // s'affichent : les CGV s'ouvrent sur demande, via le lien.
+      const cgvFrom = info.with_cgv ? await cgvStartPage(pdf) : 0;
       doc.innerHTML = '';
-      await renderPdf(bytes, doc);
+      await renderPdf(pdf, doc, 1, cgvFrom ? cgvFrom - 1 : pdf.numPages);
+      if (cgvFrom) {
+        const line = document.getElementById('cgv-line'), box = document.getElementById('cgv-doc'), btn = document.getElementById('cgv-toggle');
+        line.hidden = false;
+        let drawn = false;
+        const showCgv = async () => {
+          box.hidden = !box.hidden;
+          btn.textContent = box.hidden ? 'Lire les conditions générales de vente' : 'Masquer les conditions générales de vente';
+          if (!box.hidden && !drawn) { drawn = true; box.innerHTML = ''; await renderPdf(pdf, box, cgvFrom, pdf.numPages); }
+          if (!box.hidden) line.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        };
+        btn.addEventListener('click', showCgv);
+        document.querySelectorAll('[data-cgv]').forEach((b) => b.addEventListener('click', (ev) => { ev.preventDefault(); if (box.hidden) showCgv(); else line.scrollIntoView({ behavior: 'smooth' }); }));
+      }
     } catch (e) {
       document.getElementById('doc').innerHTML = '<p class="error">Le devis n\'a pas pu être affiché. Utilisez le bouton « Télécharger le devis ».</p>';
     }
