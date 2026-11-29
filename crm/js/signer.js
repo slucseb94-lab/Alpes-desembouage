@@ -168,7 +168,7 @@
       '<form class="card sign" id="sign-form">' +
       '<h2>Signature</h2>' +
       '<label class="field"><span>Nom et prénom du signataire</span><input name="name" required autocomplete="name" value="' + esc(info.client_name || '') + '"></label>' +
-      '<label class="check-line"><input type="checkbox" name="consent" required><span>' + (info.with_cgv ? 'J\'ai lu le devis et j\'accepte les <button class="link" type="button" data-cgv>conditions générales de vente</button> sans réserve, notamment leur article 10 sur l\'état de mon installation (obligation de moyens, défauts existants révélés par le désembouage).' : 'J\'ai lu le devis et je l\'accepte sans réserve.') + ' <b>Bon pour accord.</b></span></label>' +
+      '<label class="check-line"><input type="checkbox" name="consent" required><span>' + (info.with_cgv ? 'J\'ai lu le devis et j\'accepte les <button class="link" type="button" data-cgv>conditions générales de vente</button>, sans réserve.' : 'J\'ai lu le devis et je l\'accepte sans réserve.') + ' <b>Bon pour accord.</b></span></label>' +
       '<div class="retract"><b>Délai de rétractation</b><p>Vous disposez de 14 jours après la signature pour vous rétracter, sans frais' +
         (info.with_cgv ? ' (formulaire en annexe des conditions générales de vente)' : '') + '. Sans demande de votre part, l\'intervention aura lieu après ce délai.</p>' +
         '<label class="check-line"><input type="checkbox" name="early_start"><span>Je demande expressément que l\'intervention puisse avoir lieu <b>avant la fin du délai de rétractation</b>, et je reconnais perdre mon droit de rétractation une fois la prestation entièrement exécutée.</span></label></div>' +

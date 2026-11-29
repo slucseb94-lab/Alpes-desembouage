@@ -1,7 +1,7 @@
 // CRM Alpes Désembouage — interface (routeur, vues, formulaires).
 (function () {
   const S = window.Store;
-  const APP_VERSION = '37 — CGV : protection installation';
+  const APP_VERSION = '38 — CGV : ton adouci';
 
   // ================================================================ référentiels
   const STATUS = {
