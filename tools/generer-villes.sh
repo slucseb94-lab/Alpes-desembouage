@@ -9,7 +9,7 @@ set -euo pipefail
 shopt -u patsub_replacement 2>/dev/null || true
 cd "$(dirname "$0")/.."
 
-VILLES="chambery albertville aix-les-bains annecy grenoble annemasse thonon-les-bains"
+VILLES="chambery albertville aix-les-bains annecy grenoble lyon annemasse thonon-les-bains"
 # Genève : texte prêt dans tools/villes/geneve.sh, ajouter "geneve" à la liste quand on voudra publier la page.
 THEMES="plancher-chauffant prix"
 SITE="https://www.alpes-desembouage.fr"
