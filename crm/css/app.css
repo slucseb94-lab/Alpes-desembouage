@@ -494,3 +494,17 @@ table.syn tr.syn-total td { border-top: 2px solid var(--line); font-weight: 600;
 .near-row .row-sub .ok { color: var(--ok); font-weight: 600; }
 .near-row .row-sub .warn { color: var(--muted); }
 .leaflet-popup-content { font: 14px/1.45 var(--font-body); }
+
+/* Menu trop long pour l'écran : il défile (molette sur ordinateur, glisser du doigt sur téléphone) */
+.nav { overflow-x: auto; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+.nav::-webkit-scrollbar { display: none; }
+.nav a { flex: 1 0 64px; }
+@media (min-width: 900px) {
+  .sidebar { overflow-y: auto; overscroll-behavior: contain; scrollbar-width: thin; }
+  .nav { overflow: visible; }
+  .nav a { flex: none; }
+}
+@media (min-width: 900px) and (max-height: 760px) {
+  .brand { padding-bottom: 12px; }
+  .nav a, .nav a[href="#/equipe"], .nav a[href="#/factures"], .nav a[href="#/pub"], .nav a[href="#/site"] { padding: 7px 12px; }
+}
