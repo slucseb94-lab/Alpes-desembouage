@@ -1,7 +1,7 @@
 // CRM Alpes Désembouage — interface (routeur, vues, formulaires).
 (function () {
   const S = window.Store;
-  const APP_VERSION = '39 — signature allégée';
+  const APP_VERSION = '40 — facture corrigée';
 
   // ================================================================ référentiels
   const STATUS = {
@@ -1268,6 +1268,16 @@
       return;
     }
     const c = client(opts.clientId);
+    // Facture corrigée (après un avoir) : même contenu, mais coordonnées du client prises sur la fiche actuelle
+    const src = opts.copyId ? S.data.invoices.find((x) => x.id === opts.copyId && x.kind === 'facture') : null;
+    if (src) {
+      editor = { doc: 'invoice', key, id: null, clientId: c.id, kind: 'facture', refId: null, quoteId: src.quote_id || null,
+        q: { title: (src.title || 'Facture') + ' — annule et remplace la facture ' + src.number, project_address: src.project_address || clientAddress(c), service_date: src.service_date || '', due_date: '',
+          notes: src.notes || '',
+          paid_method: src.status === 'payee' ? src.payment_method || '' : '', paid_at: src.status === 'payee' ? src.paid_at || '' : '',
+          lines: JSON.parse(JSON.stringify(src.lines || [])) } };
+      return;
+    }
     const q = opts.quoteId ? S.data.quotes.find((x) => x.id === opts.quoteId) : null;
     const ref = opts.refId ? S.data.invoices.find((x) => x.id === opts.refId) : null;
     let lines = [], title = '';
@@ -1289,8 +1299,8 @@
     const cid = inv ? inv.client_id : params.get('client');
     const c = client(cid);
     if (!c) return pageHead('Facture', '', '', '#/factures') + empty('Client introuvable.');
-    const key = 'inv:' + (id || [cid, params.get('quote') || '', params.get('avoir') || ''].join(':'));
-    if (!editor || editor.key !== key) startInvoiceEditor(key, inv, { clientId: cid, quoteId: params.get('quote'), refId: params.get('avoir'), paidMethod: params.get('mode'), paidAt: params.get('date') });
+    const key = 'inv:' + (id || [cid, params.get('quote') || '', params.get('avoir') || '', params.get('copie') || ''].join(':'));
+    if (!editor || editor.key !== key) startInvoiceEditor(key, inv, { clientId: cid, quoteId: params.get('quote'), refId: params.get('avoir'), copyId: params.get('copie'), paidMethod: params.get('mode'), paidAt: params.get('date') });
     const e = editor.q, isAvoir = editor.kind === 'avoir';
     const ref = editor.refId ? S.data.invoices.find((x) => x.id === editor.refId) : null;
 
@@ -1419,7 +1429,8 @@
         '<button class="btn btn-ghost" data-i="download">Télécharger le PDF</button>' +
         (inv.status === 'emise' && !isAvoir ? '<button class="btn btn-ghost" data-i="pay">Marquer comme payée</button>' : '')) + '</div>';
     body += '<div class="pay-admin">' + (draft ? '<button class="btn btn-ghost btn-sm" data-i="preview">Aperçu</button><button class="btn btn-danger-ghost btn-sm" data-i="delete">Supprimer le brouillon</button>'
-      : (!isAvoir && inv.status !== 'annulee' ? '<button class="btn btn-ghost btn-sm" data-i="avoir">Corriger / annuler par un avoir</button>' : '') +
+      : (!isAvoir && inv.status !== 'annulee' && !avoirs.length ? '<button class="btn btn-ghost btn-sm" data-i="avoir">Corriger / annuler par un avoir</button>' : '') +
+        (!isAvoir && avoirs.length ? '<button class="btn btn-primary btn-sm" data-i="redo">Refaire la facture corrigée</button>' : '') +
         (inv.client_id ? '<a class="btn btn-ghost btn-sm" href="#/clients/' + inv.client_id + '">Fiche client</a>' : '')) + '</div>';
 
     openSheet(isAvoir ? 'Avoir' : 'Facture', body, (root) => {
@@ -1432,6 +1443,7 @@
         await guard(() => S.remove('invoices', inv.id)); closeModal(); toast('Brouillon supprimé'); render();
       });
       on('avoir', () => { closeModal(); editor = null; location.hash = '#/facture/nouvelle?client=' + inv.client_id + '&avoir=' + inv.id; });
+      on('redo', () => { closeModal(); editor = null; location.hash = '#/facture/nouvelle?client=' + inv.client_id + '&copie=' + inv.id; });
       on('pay', () => openForm({
         title: 'Facture ' + inv.number + ' payée',
         fields: [{ name: 'payment_method', label: 'Moyen de paiement', type: 'select', options: PAY_MODES, half: true }, { name: 'paid_at', label: 'Date du règlement', type: 'date', required: true, half: true }],
