@@ -1,7 +1,7 @@
 // CRM Alpes Désembouage — interface (routeur, vues, formulaires).
 (function () {
   const S = window.Store;
-  const APP_VERSION = '40 — facture corrigée';
+  const APP_VERSION = '41 — pipeline : barre en haut';
 
   // ================================================================ référentiels
   const STATUS = {
@@ -2422,8 +2422,27 @@
     return html;
   }
 
+  // Pipeline : barre de défilement en haut (synchronisée avec le tableau) et raccourcis vers chaque colonne
+  function bindBoardScroll(board) {
+    const top = $('.board-top'), inner = top && top.firstElementChild;
+    if (!top) return;
+    // même course de défilement pour la barre du haut et le tableau
+    const size = () => { inner.style.width = (board.scrollWidth - board.clientWidth + top.clientWidth) + 'px'; top.hidden = board.scrollWidth <= board.clientWidth + 2; };
+    let lock = false;
+    top.addEventListener('scroll', () => { if (lock) { lock = false; return; } lock = true; board.scrollLeft = top.scrollLeft; });
+    board.addEventListener('scroll', () => { if (lock) { lock = false; return; } lock = true; top.scrollLeft = board.scrollLeft; });
+    size();
+    window.addEventListener('resize', size, { passive: true });
+    document.querySelectorAll('[data-jump]').forEach((b) => b.addEventListener('click', () => {
+      const col = board.querySelector('.col[data-status="' + b.dataset.jump + '"]');
+      if (col) board.scrollTo({ left: col.offsetLeft - board.offsetLeft - 8, behavior: 'smooth' });
+    }));
+  }
+
   function viewPipeline() {
     let html = pageHead('Pipeline', 'Glissez une fiche pour changer son statut', '<button class="btn btn-primary" data-action="new-client">' + icon('plus') + '<span class="hide-sm">Nouveau prospect</span></button>');
+    html += '<div class="board-nav"><div class="chips board-jump">' + Object.entries(STATUS).filter(([k]) => k !== 'indesirable').map(([k, v]) => '<button type="button" class="chip" data-jump="' + k + '" style="--c:' + v.color + '"><i class="dot" style="--c:' + v.color + '"></i>' + esc(v.label) + '</button>').join('') + '</div>' +
+      '<div class="board-top" aria-hidden="true"><div></div></div></div>';
     html += '<div class="board">';
     Object.entries(STATUS).filter(([k]) => k !== 'indesirable').forEach(([k, v]) => {
       const items = S.data.clients.filter((c) => c.status === k).sort((a, b) => b.created_at.localeCompare(a.created_at));
@@ -3043,6 +3062,8 @@
     document.querySelectorAll('tr[data-href]').forEach((tr) => tr.addEventListener('click', () => { location.hash = tr.dataset.href; }));
     const siteBox = $('#site-stats');
     if (siteBox) loadSiteStats(siteBox);
+    const board = $('.board');
+    if (board) bindBoardScroll(board);
     const nearBox = $('#nearby-box');
     if (nearBox) loadNearby(nearBox);
     const mapBox = $('#map-box');

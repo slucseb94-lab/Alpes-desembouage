@@ -508,3 +508,16 @@ table.syn tr.syn-total td { border-top: 2px solid var(--line); font-weight: 600;
   .brand { padding-bottom: 12px; }
   .nav a, .nav a[href="#/equipe"], .nav a[href="#/factures"], .nav a[href="#/pub"], .nav a[href="#/site"] { padding: 7px 12px; }
 }
+
+/* Pipeline : navigation en haut */
+.board-nav { position: sticky; top: 0; z-index: 5; background: var(--bg); padding: 4px 0 6px; margin-bottom: 6px; }
+.board-jump { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; margin-bottom: 6px; }
+.board-jump::-webkit-scrollbar { display: none; }
+.board-jump .chip { white-space: nowrap; display: inline-flex; align-items: center; gap: 6px; }
+.board-top { overflow-x: auto; overflow-y: hidden; height: 16px; scrollbar-width: auto; scrollbar-color: #9aa6b5 #e3e7ed; }
+.board-top > div { height: 1px; }
+.board-top::-webkit-scrollbar { height: 12px; }
+.board-top::-webkit-scrollbar-track { background: #e3e7ed; border-radius: 6px; }
+.board-top::-webkit-scrollbar-thumb { background: #9aa6b5; border-radius: 6px; }
+@media (max-width: 899px) { .board-top { display: none; } }
+@media (min-width: 900px) { .board { scroll-snap-type: none; } }
