@@ -1,7 +1,7 @@
 // CRM Alpes Désembouage — interface (routeur, vues, formulaires).
 (function () {
   const S = window.Store;
-  const APP_VERSION = '41 — pipeline : barre en haut';
+  const APP_VERSION = '42 — e-mail de confirmation de RDV';
 
   // ================================================================ référentiels
   const STATUS = {
@@ -414,6 +414,21 @@
       '- Nom et prénom :\n- Adresse postale complète (lieu de l\'intervention) :\n- Numéro de téléphone :\n- Nombre de radiateurs :\n- Et/ou nombre de boucles de plancher chauffant (visible sur le collecteur) :\n\n' +
       'Dès réception, je vous envoie votre devis dans les plus brefs délais.\n\n' +
       'Je vous remercie par avance et reste à votre disposition pour toute question.\n\nBien cordialement,\n\nSébastien Tilliet\n' + company().name;
+  }
+
+  // E-mail de confirmation d'un rendez-vous (envoyé à la main, depuis le bouton E-mail)
+  function apptConfirmText(a, c) {
+    const d = new Date(a.start_at), h = (x) => x.getHours() + 'h' + (x.getMinutes() ? pad(x.getMinutes()) : '');
+    const el = elementsToClean(c), n = el ? (el.long.match(/\d+/g) || []).reduce((s, x) => s + Number(x), 0) : 0;
+    const addr = fullAddress(c);
+    return 'Bonjour,\n\nJe vous confirme notre rendez-vous pour le désembouage de votre circuit de chauffage' + (el ? ' (' + el.long + ')' : '') + ' :\n\n' +
+      '- Date : le ' + d.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' }) + ', arrivée entre ' + h(d) + ' et ' + h(new Date(d.getTime() + 15 * 60000)) + '\n' +
+      (addr ? '- Adresse : ' + addr + '\n' : '') +
+      '- Durée : ' + (n > 10 ? 'prévoyez une bonne partie de la journée' : 'environ une demi-journée') + '\n\n' +
+      'Pour le bon déroulement de l\'intervention, merci de prévoir un accès libre aux radiateurs' + (el && /boucle/.test(el.long) ? ', au collecteur du plancher chauffant' : '') + ' et à la chaudière, ' +
+      'une prise électrique et un point d\'eau à proximité, ainsi que la présence d\'une personne majeure pendant l\'intervention.\n\n' +
+      'En cas d\'empêchement, merci de me prévenir au moins 48 heures à l\'avance au ' + company().phone + '.\n\n' +
+      'À très bientôt,\n\nSébastien Tilliet\n' + company().name;
   }
 
   function quoteEmailTemplates(q, c) {
@@ -2005,7 +2020,7 @@
       b.push('<a class="action" href="tel:' + esc(intlPhone(c.phone, c.country)) + '" data-log="appel" data-client="' + c.id + '">' + icon('phone') + '<span>Appeler</span></a>');
       b.push('<button class="action" data-action="sms" data-client="' + c.id + '"' + (ctx && ctx.appt ? ' data-appt="' + ctx.appt.id + '"' : '') + '>' + icon('sms') + '<span>SMS</span></button>');
     }
-    if (c.email) b.push('<button class="action" data-action="email" data-client="' + c.id + '">' + icon('mail') + '<span>E-mail</span></button>');
+    if (c.email) b.push('<button class="action" data-action="email" data-client="' + c.id + '"' + (ctx && ctx.appt ? ' data-appt="' + ctx.appt.id + '"' : '') + '>' + icon('mail') + '<span>E-mail</span></button>');
     if (c.address || c.city) {
       b.push('<a class="action" href="' + esc(mapsUrl(c)) + '" target="_blank" rel="noopener">' + icon('nav') + '<span>Maps</span></a>');
       b.push('<a class="action" href="' + esc(wazeUrl(c)) + '" target="_blank" rel="noopener">' + icon('pin') + '<span>Waze</span></a>');
@@ -3552,10 +3567,16 @@
       const c = client(el.dataset.client);
       // Téléphone absent / incomplet ou adresse manquante : on propose d'office la demande de coordonnées
       const missing = String(c.phone || '').replace(/\D/g, '').length < 10 || !c.address;
-      emailSheet(c, { subject: company().name, templates: [
+      // Rendez-vous à confirmer : celui de la page ouverte, sinon le prochain prévu pour ce client
+      const appt = (el.dataset.appt && S.data.appointments.find((x) => x.id === el.dataset.appt)) ||
+        S.data.appointments.filter((x) => x.client_id === c.id && !['annule', 'termine'].includes(x.status) && new Date(x.start_at) > new Date())
+          .sort((x, y) => x.start_at.localeCompare(y.start_at))[0];
+      const tpls = [
         { label: 'Message libre', subject: company().name, text: 'Bonjour ' + c.name + ',' + emailSignature() },
-        { label: 'Demande de coordonnées', subject: 'Votre demande de devis — ' + company().name, text: contactRequestText(), preferred: missing }
-      ] });
+        { label: 'Demande de coordonnées', subject: 'Votre demande de devis — ' + company().name, text: contactRequestText(), preferred: missing && !el.dataset.appt }
+      ];
+      if (appt && appt.status !== 'annule') tpls.push({ label: 'Confirmation de rendez-vous', subject: 'Confirmation de votre rendez-vous — ' + company().name, text: apptConfirmText(appt, c), preferred: !!el.dataset.appt });
+      emailSheet(c, { subject: company().name, templates: tpls });
     },
     'reminder': (el) => askReminder(client(el.dataset.client)),
     'reminder-done': async (el) => {
