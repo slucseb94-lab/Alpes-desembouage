@@ -1,7 +1,7 @@
 // CRM Alpes Désembouage — interface (routeur, vues, formulaires).
 (function () {
   const S = window.Store;
-  const APP_VERSION = '43 — devis en francs suisses';
+  const APP_VERSION = '44 — adresses suisses';
 
   // ================================================================ référentiels
   const STATUS = {
@@ -2753,8 +2753,37 @@
   function geoCacheGet(k) { try { const v = localStorage.getItem('geo:' + k); return v == null ? undefined : JSON.parse(v); } catch (e) { return undefined; } }
   function geoCacheSet(k, v) { try { localStorage.setItem('geo:' + k, JSON.stringify(v)); } catch (e) { /* stockage plein ou bloqué */ } }
 
+  // Adresses suisses : registre officiel des bâtiments (swisstopo), gratuit et sans clé.
+  // Les résultats sont mis au même format que ceux de la Base Adresse Nationale.
+  const CH_API = 'https://api3.geo.admin.ch/rest/services/api/SearchServer?type=locations&sr=4326';
+  async function searchSwiss(q, limit, origins) {
+    const r = await fetch(CH_API + '&origins=' + (origins || 'address') + '&limit=' + limit + '&searchText=' + encodeURIComponent(q));
+    if (!r.ok) return [];
+    return ((await r.json()).results || []).map(({ attrs: a }) => {
+      const m = String(a.label || '').match(/^(.*?)\s*<b>(\d{4})\s+(.*?)<\/b>/);
+      const town = String(a.label || '').replace(/<[^>]*>/g, '').replace(/\s*\([A-Z]{2}\)$/, '').trim();
+      return { geometry: { coordinates: [a.lon, a.lat] }, properties: m
+        ? { country: 'CH', type: 'housenumber', name: m[1].trim(), postcode: m[2], city: m[3].trim() }
+        : { country: 'CH', type: 'municipality', name: town, postcode: '', city: town } };
+    });
+  }
+
+  async function geocodeSwiss(c) {
+    const k = geoKey(c), hit = geoCacheGet(k);
+    if (hit !== undefined) return hit;
+    try {
+      const town = [c.postal_code, c.city].filter(Boolean).join(' ');
+      let f = c.address ? (await searchSwiss(c.address + ' ' + town, 1))[0] : null;
+      if (!f && town) f = (await searchSwiss(c.city || town, 1, 'gg25'))[0]; // à défaut : la commune
+      const out = f ? { lat: f.geometry.coordinates[1], lng: f.geometry.coordinates[0], city: f.properties.city, precise: f.properties.type === 'housenumber' } : null;
+      geoCacheSet(k, out);
+      return out;
+    } catch (e) { return null; }
+  }
+
   async function geocodeClient(c) {
-    if (!c || (c.country && c.country !== 'FR')) return null;
+    if (!c) return null;
+    if (c.country === 'CH') return c.city || c.postal_code || c.address ? geocodeSwiss(c) : null;
     if (!c.city && !c.postal_code && !c.address) return null;
     const k = geoKey(c), hit = geoCacheGet(k);
     if (hit !== undefined) return hit;
@@ -2805,7 +2834,7 @@
       input.value = p.type === 'municipality' ? '' : p.name;
       if (cp) cp.value = p.postcode || '';
       if (city) city.value = p.city || '';
-      if (country) country.value = 'FR';
+      if (country) country.value = p.country || 'FR';
       geoCacheSet(geoKey({ address: input.value, postal_code: p.postcode, city: p.city }),
         { lat: f.geometry.coordinates[1], lng: f.geometry.coordinates[0], city: p.city || '', precise: ['housenumber', 'street'].includes(p.type) });
       close();
@@ -2814,27 +2843,35 @@
     const show = () => {
       if (!items.length) { close(); return; }
       box.innerHTML = items.map((f, i) => '<button type="button" class="addr-item' + (i === active ? ' on' : '') + '" data-i="' + i + '"><b>' + esc(f.properties.name) + '</b><span>' +
-        esc([f.properties.postcode, f.properties.city].filter(Boolean).join(' ')) + (f.properties.context ? ' · ' + esc(String(f.properties.context).split(',')[1] || '') : '') + '</span></button>').join('') +
-        '<div class="addr-src">Adresses officielles (Base Adresse Nationale)</div>';
+        esc([f.properties.postcode, f.properties.city].filter(Boolean).join(' ')) + (f.properties.country === 'CH' ? ' · Suisse' : f.properties.context ? ' · ' + esc(String(f.properties.context).split(',')[1] || '') : '') + '</span></button>').join('') +
+        '<div class="addr-src">Adresses officielles (' + [items.some((f) => f.properties.country !== 'CH') ? 'Base Adresse Nationale' : '', items.some((f) => f.properties.country === 'CH') ? 'swisstopo' : ''].filter(Boolean).join(', ') + ')</div>';
       box.hidden = false;
     };
     box.addEventListener('mousedown', (e) => e.preventDefault()); // garde le focus dans le champ
     box.addEventListener('click', (e) => { const b = e.target.closest('[data-i]'); if (b) pick(items[Number(b.dataset.i)]); });
-    input.addEventListener('input', () => {
+    const search = () => {
       clearTimeout(timer);
       const q = input.value.trim();
-      if ((country && country.value !== 'FR') || q.length < 3) { items = []; close(); return; }
+      if (q.length < 3) { items = []; close(); return; }
       timer = setTimeout(async () => {
         const my = ++seq;
         try {
-          const r = await fetch(GEO_API + '?limit=6&autocomplete=1&index=address' + GEO_BIAS + '&q=' + encodeURIComponent(q));
-          const j = await r.json();
+          // Fiche en Suisse : adresses suisses seulement. Sinon : la France, suivie de quelques adresses suisses
+          // (en choisir une passe la fiche en Suisse). Une panne d'un des deux services n'empêche pas l'autre.
+          const swiss = !!country && country.value === 'CH';
+          const [fr, ch] = await Promise.all([
+            swiss ? [] : fetch(GEO_API + '?limit=6&autocomplete=1&index=address' + GEO_BIAS + '&q=' + encodeURIComponent(q)).then((r) => r.json())
+              .then((j) => (j.features || []).filter((f) => f.properties.score >= 0.3)).catch(() => []),
+            searchSwiss(q, swiss ? 6 : 3).catch(() => [])
+          ]);
           if (my !== seq) return;
-          items = (j.features || []).filter((f) => f.properties.score >= 0.3);
+          items = fr.slice(0, ch.length ? 5 : 6).concat(ch);
           active = -1; show();
         } catch (e) { items = []; close(); }
       }, 220);
-    });
+    };
+    input.addEventListener('input', search);
+    if (country) country.addEventListener('change', () => { if (input.value.trim() && !(cp && cp.value)) { input.focus(); search(); } });
     input.addEventListener('keydown', (e) => {
       if (box.hidden) return;
       if (e.key === 'ArrowDown') { e.preventDefault(); active = Math.min(items.length - 1, active + 1); show(); }
