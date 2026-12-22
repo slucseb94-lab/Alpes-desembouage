@@ -55,7 +55,7 @@
 
     const rows = [
       ['Document', 'Devis ' + (info.reference || '(sans numéro)') + (info.with_cgv ? ' + conditions générales de vente' : '')],
-      ['Montant', info.amount != null && info.amount !== '' ? Number(info.amount).toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' }) + ' TTC' : '-'],
+      ['Montant', info.amount != null && info.amount !== '' ? Number(info.amount).toLocaleString('fr-FR', { style: 'currency', currency: /-CHF$/.test(info.reference || '') ? 'CHF' : 'EUR' }) + (/-CHF$/.test(info.reference || '') ? '' : ' TTC') : '-'],
       ['Client', info.client_name || ''],
       ['Signé par', info.signer_name],
       ['Date et heure', whenText + ' (heure de Paris)'],

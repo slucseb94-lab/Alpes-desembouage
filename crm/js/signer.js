@@ -7,7 +7,9 @@
   const sb = live ? window.supabase.createClient(cfg.supabaseUrl, cfg.supabaseAnonKey, { auth: { persistSession: false, autoRefreshToken: false } }) : null;
 
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
-  const money = (n) => (n == null || n === '' ? '' : Number(n).toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' }));
+  // Un devis en francs suisses porte un numéro terminé par « -CHF »
+  const isChf = (info) => /-CHF$/.test(info.reference || '');
+  const money = (n, chf) => (n == null || n === '' ? '' : Number(n).toLocaleString('fr-FR', { style: 'currency', currency: chf ? 'CHF' : 'EUR' }));
   const longDate = (iso) => new Date(iso).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' }) + ' à ' + new Date(iso).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
 
   // ------------------------------------------------------------ accès aux données (réel ou démo)
@@ -159,7 +161,7 @@
 
     main.innerHTML =
       '<section class="intro"><h1>Votre devis' + (info.reference ? ' n° ' + esc(info.reference) : '') + '</h1>' +
-      '<p>Bonjour ' + esc(info.client_name) + ', voici votre devis' + (info.amount ? ' d\'un montant de <b>' + esc(money(info.amount)) + ' TTC</b>' : '') +
+      '<p>Bonjour ' + esc(info.client_name) + ', voici votre devis' + (info.amount ? ' d\'un montant de <b>' + esc(money(info.amount, isChf(info))) + (isChf(info) ? '' : ' TTC') + '</b>' : '') +
       '. Prenez le temps de le lire, puis signez en bas de page.</p></section>' +
       '<section class="doc" id="doc"><p class="loading">Affichage du devis…</p></section>' +
       (info.with_cgv ? '<p class="center" id="cgv-line" hidden><button class="link" type="button" id="cgv-toggle">Lire les conditions générales de vente</button></p>' +

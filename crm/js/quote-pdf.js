@@ -20,7 +20,7 @@
   const safe = (s) => String(s == null ? '' : s)
     .replace(/[  ]/g, ' ').replace(/[‘’]/g, "'").replace(/[“”]/g, '"').replace(/[–—]/g, '-')
     .replace(/[^\x20-\x7E\xA0-\xFF€«»\n]/g, '');
-  const eur = (n) => safe(Number(n || 0).toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 })) + ' €';
+  const money = (n) => safe(Number(n || 0).toLocaleString('fr-FR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }));
   const frDate = (d) => (d ? new Date(d.length === 10 ? d + 'T12:00:00' : d).toLocaleDateString('fr-FR') : '');
 
   function wrap(text, font, size, maxWidth) {
@@ -63,6 +63,10 @@
   async function build(quote, client, co, opts) {
     const kind = (opts && opts.kind) || 'devis';
     const isInv = kind !== 'devis';
+    // Devise du document (francs suisses pour les clients en Suisse), notée sur les lignes
+    const chf = (quote.lines || []).some((l) => l && l.cur === 'CHF');
+    const noVat = chf && !Number(co.vat_rate);
+    const eur = (n) => money(n) + (chf ? ' CHF' : ' €');
     const docName = { devis: 'Devis', facture: 'Facture', avoir: 'Avoir' }[kind];
     const { PDFDocument, StandardFonts, rgb } = window.PDFLib;
     const doc = await PDFDocument.create();
@@ -120,7 +124,7 @@
     y -= 16;
     const gap = 14, cw = (R - M - gap) / 2, pad = 14;
     const emit = [].concat(safe(co.address || '').split('\n'), [co.phone ? 'Tél. ' + co.phone : '', co.email || '']).filter(Boolean);
-    const cli = [].concat(client.company ? [client.company] : [], safe(client.address || '').split('\n'), [[client.postal_code, client.city].filter(Boolean).join(' ')]).filter(Boolean);
+    const cli = [].concat(client.company ? [client.company] : [], safe(client.address || '').split('\n'), [[client.postal_code, client.city].filter(Boolean).join(' ')], chf ? ['Suisse'] : []).filter(Boolean);
     const cardH = 38 + Math.max(emit.length, cli.length) * 14 + 6;
     box(M, y, cw, cardH, light);
     box(M + cw + gap, y, cw, cardH, null, 8, line);
@@ -156,7 +160,7 @@
       const o = { font: bold, size: 9.5, color: white };
       const yy = y - 17;
       txt('N°', C.n, yy, o); txt('Désignation', C.des, yy, o); right('Qté', C.qty, yy, o);
-      right('PU HT', C.pu, yy, o); right('TVA', C.tva, yy, o); right('Total HT', C.tot, yy, o);
+      right(noVat ? 'Prix unit.' : 'PU HT', C.pu, yy, o); right(noVat ? '' : 'TVA', C.tva, yy, o); right(noVat ? 'Total' : 'Total HT', C.tot, yy, o);
       y -= 26;
     };
     const continuedHeader = () => {
@@ -181,7 +185,7 @@
       desc.forEach((ln, k) => txt(ln, C.des, yy - lab.length * 14 - 4 - k * 12.2, { size: 9.3, color: gray }));
       right(Number(l.qty).toLocaleString('fr-FR') + ' ' + (l.unit || ''), C.qty, yy, { size: 10.5 });
       right(eur(l.pu_ht), C.pu, yy, { size: 10.5 });
-      right(t.rate + ' %', C.tva, yy, { size: 10.5, color: gray });
+      right(noVat ? '' : String(t.rate).replace('.', ',') + ' %', C.tva, yy, { size: 10.5, color: gray });
       right(eur(l.total_ht), C.tot, yy, { font: bold, size: 10.5 });
       y -= h;
     });
@@ -192,10 +196,10 @@
     y -= 18;
     const tw = 232, tx = R - tw;
     box(tx, y, tw, 96, light);
-    txt('Total HT', tx + 16, y - 22, { size: 10.5, color: gray }); right(eur(t.ht), R - 16, y - 22, { size: 10.5 });
-    txt('TVA ' + t.rate + ' %', tx + 16, y - 42, { size: 10.5, color: gray }); right(eur(t.tva), R - 16, y - 42, { size: 10.5 });
+    txt(noVat ? 'Sous-total' : 'Total HT', tx + 16, y - 22, { size: 10.5, color: gray }); right(eur(t.ht), R - 16, y - 22, { size: 10.5 });
+    txt(noVat ? 'TVA' : 'TVA ' + String(t.rate).replace('.', ',') + ' %', tx + 16, y - 42, { size: 10.5, color: gray }); right(noVat ? 'non applicable' : eur(t.tva), R - 16, y - 42, { size: 10.5 });
     box(tx, y - 56, tw, 40, navy, 8);
-    txt('Total TTC', tx + 16, y - 81, { font: bold, size: 12, color: white });
+    txt(noVat ? 'Total' : 'Total TTC', tx + 16, y - 81, { font: bold, size: 12, color: white });
     right(eur(t.ttc), R - 16, y - 82, { font: bold, size: 17, color: white });
 
     const lw = tx - M - 24;
@@ -214,7 +218,7 @@
       else if (quote.paid_at) pay.push('Facture acquittée le ' + frDate(quote.paid_at) + (quote.payment_method ? ' (' + quote.payment_method + ')' : '') + '. Merci !');
       else {
         pay.push('Échéance : ' + (quote.due_date && quote.due_date !== quote.issue_date ? frDate(quote.due_date) : 'à réception de la facture') + '.');
-        pay.push('Règlement par virement bancaire' + (co.iban ? ' : IBAN ' + co.iban + (co.bic ? ' — BIC ' + co.bic : '') : '') + '.');
+        pay.push('Règlement par virement bancaire' + (chf ? ' en francs suisses' : '') + (co.iban ? ' : IBAN ' + co.iban + (co.bic ? ' — BIC ' + co.bic : '') : '') + '.');
       }
       label(kind === 'avoir' ? 'Référence' : 'Règlement', M, y - 12);
       let py = y - 28;
@@ -257,7 +261,7 @@
     // ---------------------------------------------------------------- pied de page (toutes les pages)
     const foot1 = [co.legal_name, safe(co.address || '').replace(/\n/g, ', '), co.phone ? 'Tél. ' + co.phone : '', co.email || ''].filter(Boolean).join('  ·  ');
     const foot2 = [[co.legal_form, co.capital ? 'au capital de ' + co.capital : ''].filter(Boolean).join(' '), co.siege ? 'Siège : ' + co.siege : '',
-      co.siret ? 'SIRET ' + co.siret : '', co.rcs || '', co.tva_number ? 'TVA ' + co.tva_number : '', co.insurance ? 'Assurance ' + co.insurance : '', co.iban ? 'IBAN ' + co.iban : ''].filter(Boolean).join('  ·  ');
+      co.siret ? 'SIRET ' + co.siret : '', co.rcs || '', co.tva_number ? 'TVA ' + co.tva_number : '', co.insurance ? 'Assurance ' + co.insurance + (chf && co.insurance_zone ? ' (zone couverte : ' + co.insurance_zone + ')' : '') : '', co.iban ? 'IBAN ' + co.iban : ''].filter(Boolean).join('  ·  ');
     pages.forEach((p, i) => {
       page = p;
       page.drawRectangle({ x: M, y: 60, width: R - M, height: 0.8, color: line });

@@ -1,7 +1,7 @@
 // CRM Alpes Désembouage — interface (routeur, vues, formulaires).
 (function () {
   const S = window.Store;
-  const APP_VERSION = '42 — e-mail de confirmation de RDV';
+  const APP_VERSION = '43 — devis en francs suisses';
 
   // ================================================================ référentiels
   const STATUS = {
@@ -117,6 +117,55 @@
   const fmtTime = (iso) => fmt(iso, { hour: '2-digit', minute: '2-digit' });
   const fmtMoney = (n) => (n == null || n === '' ? '—' : Number(n).toLocaleString('fr-FR', { style: 'currency', currency: 'EUR', maximumFractionDigits: 0 }));
   const fmtMoney2 = (n) => Number(n || 0).toLocaleString('fr-FR', { style: 'currency', currency: 'EUR' });
+
+  // ---------------------------------------------------------------- devis et factures en francs suisses (clients en Suisse)
+  // La devise est notée sur chaque ligne du document : cur 'CHF' et fx (valeur d'un franc en euros). Aucun changement de la base.
+  // Les montants enregistrés restent dans la devise du document ; les statistiques additionnent des euros (toEur).
+  const chf = () => Object.assign({ base: 950, extra: 80, fx: 1.07 }, S.data.settings.chf || {}, chfRate());
+  function chfRate() { try { const r = JSON.parse(localStorage.getItem('chf-rate')); return r && r.fx > 0 ? { fx: r.fx, date: r.date } : {}; } catch (e) { return {}; } }
+  // Cours officiel du jour (Banque centrale européenne)
+  async function refreshChfRate() {
+    try {
+      const old = JSON.parse(localStorage.getItem('chf-rate') || '{}');
+      if (old.day === ymd(new Date())) return;
+      const j = await (await fetch('https://api.frankfurter.dev/v1/latest?base=CHF&symbols=EUR')).json();
+      if (j.rates && j.rates.EUR > 0) localStorage.setItem('chf-rate', JSON.stringify({ fx: j.rates.EUR, date: j.date, day: ymd(new Date()) }));
+    } catch (e) { /* hors connexion : dernier cours connu */ }
+  }
+  const chfLine = (d) => (d && Array.isArray(d.lines) ? d.lines.find((l) => l && l.cur === 'CHF') : null);
+  const docCur = (d) => (chfLine(d) ? 'CHF' : 'EUR');
+  const toEur = (d, n) => { const l = chfLine(d); return l ? Math.round(Number(n || 0) * (Number(l.fx) || chf().fx) * 100) / 100 : Number(n || 0); };
+  const fmtCur = (n, cur) => Number(n || 0).toLocaleString('fr-FR', { style: 'currency', currency: cur || 'EUR' });
+  const fmtQuote = (q) => (docCur(q) === 'CHF' ? fmtCur(q.amount, 'CHF') : fmtMoney(q.amount));
+  const fmtInv = (i) => fmtCur(i.total_ttc, docCur(i));
+  // TVA suisse : seulement avec un numéro de TVA suisse (sinon aucune TVA ne peut être facturée)
+  const chVat = () => (String(company().ch_vat_number || '').trim() ? 8.1 : 0);
+  const vatFor = (cur) => (cur === 'CHF' ? chVat() : company().vat_rate);
+  // Mentions de l'entreprise adaptées à la devise du document
+  function docCompany(d, co) {
+    if (docCur(d) !== 'CHF') return co;
+    return Object.assign({}, co, {
+      vat_rate: chVat(), iban: co.iban_chf || co.iban, bic: co.iban_chf ? '' : co.bic,
+      payment_terms: 'Montants en francs suisses (CHF). ' + (co.payment_terms || ''),
+      vat_mention: 'TVA française non applicable : prestation rattachée à un immeuble situé en Suisse (article 259 A, 2° du Code général des impôts).' +
+        (chVat() ? ' TVA suisse n° ' + co.ch_vat_number + '.' : '')
+    });
+  }
+  // Prix d'une prestation du catalogue dans la devise du document
+  function priceIn(item, cur) {
+    const eur = Number(item.price_ttc) || 0;
+    if (cur !== 'CHF') return eur;
+    if (/^(rad|sol|mix)$/.test(item.id)) return Number(chf().base);
+    if (/^(rad|sol|mix)-sup$/.test(item.id)) return Number(chf().extra);
+    return Math.round(eur / chf().fx);
+  }
+  const curMark = (cur) => (cur === 'CHF' ? { cur: 'CHF', fx: chf().fx } : {});
+  function setLineCur(l, cur) { delete l.cur; delete l.fx; return Object.assign(l, curMark(cur)); }
+  const editorCur = () => (editor && editor.cur) || 'EUR';
+  const curChips = () => '<div class="seg-btns">' + [['EUR', 'Euros (€)'], ['CHF', 'Francs suisses (CHF)']].map(([k, l]) =>
+    '<button type="button" class="chip' + (editorCur() === k ? ' on' : '') + '" data-action="q-cur" data-cur="' + k + '">' + l + '</button>').join('') + '</div>' +
+    (editorCur() === 'CHF' ? '<p class="muted small">Forfait ' + esc(fmtCur(chf().base, 'CHF')) + ', élément supplémentaire ' + esc(fmtCur(chf().extra, 'CHF')) + '. ' +
+      (chVat() ? 'TVA suisse 8,1 % comprise.' : 'Sans TVA.') + ' 1 CHF = ' + String(chf().fx).replace('.', ',') + ' €' + '</p>' : '');
   const toLocalInput =(iso) => { if (!iso) return ''; const d = new Date(iso); return ymd(d) + 'T' + pad(d.getHours()) + ':' + pad(d.getMinutes()); };
   const daysSince = (iso) => Math.floor((Date.now() - new Date(iso.length === 10 ? iso + 'T12:00:00' : iso).getTime()) / 86400000);
   const relTime = (iso) => {
@@ -400,7 +449,7 @@
   }
 
   function fillQuoteEmail(tpl, q, c, rdv) {
-    const vars = { nom: c.name, elements: quoteElements(q, c), rdv: rdv.text, reference: q.reference || '', montant: fmtMoney2(q.amount), lien: signUrl(q) };
+    const vars = { nom: c.name, elements: quoteElements(q, c), rdv: rdv.text, reference: q.reference || '', montant: fmtCur(q.amount, docCur(q)), lien: signUrl(q) };
     let text = tpl.replace(/\{(\w+)\}/g, (m, k) => (k in vars ? vars[k] : m));
     // Pas de {lien} dans le modèle : on place les boutons après le premier paragraphe
     if (!text.includes(signUrl(q))) { const parts = text.split('\n\n'); parts.splice(Math.min(2, parts.length), 0, signUrl(q)); text = parts.join('\n\n'); }
@@ -929,7 +978,7 @@
   function quoteSheet(q) {
     q = S.data.quotes.find((x) => x.id === q.id) || q;
     const c = client(q.client_id) || { name: 'Client', country: 'FR' };
-    let body = '<div class="pay-head"><span class="pay-amount">' + esc(fmtMoney(q.amount)) + '</span><span class="muted">Devis ' + esc(q.reference || '(sans numéro)') + ' · ' + esc(c.name) + '</span>' +
+    let body = '<div class="pay-head"><span class="pay-amount">' + esc(fmtQuote(q)) + '</span><span class="muted">Devis ' + esc(q.reference || '(sans numéro)') + ' · ' + esc(c.name) + '</span>' +
       '<span class="small muted">' + badge(QUOTE_STATUS, q.status) + ' ' + signBadge(q) + '</span></div>';
 
     if (q.sign_status === 'signe') {
@@ -951,7 +1000,7 @@
         '<div class="pay-actions"><button class="btn btn-primary btn-lg" data-q="send">Envoyer pour signature</button></div>';
     } else {
       const url = signUrl(q);
-      const sms = 'Bonjour ' + c.name + ', voici votre devis ' + (q.reference || '') + ' (' + fmtMoney(q.amount) + ') à consulter et signer en ligne : ' + url + ' ' + company().name;
+      const sms = 'Bonjour ' + c.name + ', voici votre devis ' + (q.reference || '') + ' (' + fmtQuote(q) + ') à consulter et signer en ligne : ' + url + ' ' + company().name;
       const expired = q.sign_expires_at && new Date(q.sign_expires_at) < new Date();
       body += (expired ? '<p class="error">Le lien a expiré le ' + esc(fmtDate(q.sign_expires_at)) + '.</p><div class="pay-actions"><button class="btn btn-primary" data-q="send">Renouveler le lien (30 jours)</button></div>'
         : '<p class="center muted small">Envoyé ' + esc(relTime(q.sign_sent_at)) + ' · lien valable jusqu\'au ' + esc(fmtDate(q.sign_expires_at)) + '</p>' +
@@ -1047,7 +1096,7 @@
   const catalog = () => (Array.isArray(S.data.settings.catalog) && S.data.settings.catalog.length ? S.data.settings.catalog : DEFAULT_CATALOG)
     .map((it) => (isForfait(it.id) ? Object.assign({}, it, { description: FORFAIT_DESC }) : it));
   const catalogItem = (id) => catalog().find((x) => x.id === id);
-  const lineFrom = (item, qty) => ({ label: item.label, description: item.description || '', unit: item.unit || 'u', qty, price_ttc: Number(item.price_ttc) || 0 });
+  const lineFrom = (item, qty, cur) => Object.assign({ label: item.label, description: item.description || '', unit: item.unit || 'u', qty, price_ttc: priceIn(item, cur) }, curMark(cur));
   const kindFromClient = (c) => (c.emitter_type === 'Plancher chauffant' ? 'plancher' : c.emitter_type === 'Mixte' ? 'mixte'
     : !c.emitter_type && Number(c.loops_count) > 0 ? (Number(c.radiators_count) > 0 ? 'mixte' : 'plancher') : 'radiateurs');
   // Éléments comptés selon le type : radiateurs, boucles, ou les deux (le forfait mixte compte radiateurs + boucles)
@@ -1061,16 +1110,16 @@
   }
 
   // Forfait (5 inclus) + éléments supplémentaires au-delà de 5
-  function linesFor(kind, rad, loops) {
+  function linesFor(kind, rad, loops, cur) {
     const k = QUOTE_KINDS[kind], base = catalogItem(k.base), extra = catalogItem(k.extra);
     const lines = [], inst = installText(kind, rad, loops);
     if (base) {
-      const l = lineFrom(base, 1);
+      const l = lineFrom(base, 1, cur);
       if (inst) l.description = 'Installation : ' + inst + '.' + (l.description ? '\n' + l.description : '');
       lines.push(l);
     }
     const more = Math.max(0, countFor(kind, rad, loops) - INCLUDED);
-    if (more && extra) lines.push(lineFrom(extra, more));
+    if (more && extra) lines.push(lineFrom(extra, more, cur));
     return lines;
   }
 
@@ -1106,26 +1155,32 @@
     const co = company();
     const today = new Date();
     if (q) {
-      editor = { key, id: q.id, clientId: q.client_id, kind: null, rad: c.radiators_count || '', loops: c.loops_count || '',
+      editor = { key, id: q.id, clientId: q.client_id, kind: null, cur: docCur(q), rad: c.radiators_count || '', loops: c.loops_count || '',
         q: { reference: q.reference, title: q.title || '', project_address: q.project_address || clientAddress(c), issue_date: q.issue_date || ymd(today),
           valid_until: q.valid_until || ymd(addDays(today, co.validity_days || 30)), notes: q.notes || '', lines: JSON.parse(JSON.stringify(q.lines || [])) } };
     } else {
-      const kind = kindFromClient(c), rad = c.radiators_count || '', loops = c.loops_count || '';
-      editor = { key, id: null, clientId: c.id, kind, rad, loops,
+      const kind = kindFromClient(c), rad = c.radiators_count || '', loops = c.loops_count || '', cur = c.country === 'CH' ? 'CHF' : 'EUR';
+      editor = { key, id: null, clientId: c.id, kind, cur, rad, loops,
         q: { reference: '', title: QUOTE_KINDS[kind].title, project_address: clientAddress(c), issue_date: ymd(today),
-          valid_until: ymd(addDays(today, Number(co.validity_days) || 30)), notes: '', lines: linesFor(kind, rad, loops) } };
+          valid_until: ymd(addDays(today, Number(co.validity_days) || 30)), notes: '', lines: linesFor(kind, rad, loops, cur) } };
     }
   }
 
   function editorTotalsHtml() {
-    const t = QuotePdf.computeTotals(editor.q.lines, company().vat_rate);
+    const cur = editorCur(), t = QuotePdf.computeTotals(editor.q.lines, vatFor(cur)), fmtMoney2 = (n) => fmtCur(n, cur);
+    if (cur === 'CHF' && !t.rate) return '<div class="qt-row"><span>TVA</span><b>non applicable</b></div><div class="qt-row qt-ttc"><span>Total</span><b>' + esc(fmtMoney2(t.ttc)) + '</b></div>' +
+      '<div class="qt-row muted small"><span>soit environ</span><span>' + esc(fmtCur(t.ttc * chf().fx, 'EUR')) + '</span></div>';
     return '<div class="qt-row"><span>Total HT</span><b>' + esc(fmtMoney2(t.ht)) + '</b></div>' +
       '<div class="qt-row"><span>TVA à ' + t.rate + ' %</span><b>' + esc(fmtMoney2(t.tva)) + '</b></div>' +
       '<div class="qt-row qt-ttc"><span>Total TTC</span><b>' + esc(fmtMoney2(t.ttc)) + '</b></div>';
   }
 
+  function lineTotHtml(l) {
+    const cur = editorCur(), t = QuotePdf.computeTotals([l], vatFor(cur)).rows[0];
+    return cur === 'CHF' ? '<b data-tot>' + esc(fmtCur(t.total_ttc, 'CHF')) + '</b>' : '<span>PU HT ' + esc(fmtMoney2(t.pu_ht)) + '</span><b data-tot>' + esc(fmtMoney2(t.total_ttc)) + ' TTC</b>';
+  }
+
   function lineHtml(l, i) {
-    const t = QuotePdf.computeTotals([l], company().vat_rate).rows[0];
     return '<div class="qline" data-i="' + i + '">' +
       '<div class="qline-head"><span class="qline-n">' + (i + 1) + '</span>' +
       '<input class="qline-label" data-f="label" value="' + esc(l.label) + '" placeholder="Désignation">' +
@@ -1134,8 +1189,8 @@
       '<div class="qline-nums">' +
       '<label><span>Qté</span><input data-f="qty" type="number" step="0.01" min="0" inputmode="decimal" value="' + esc(l.qty) + '"></label>' +
       '<label><span>Unité</span><input data-f="unit" value="' + esc(l.unit) + '"></label>' +
-      '<label><span>Prix TTC</span><input data-f="price_ttc" type="number" step="0.01" min="0" inputmode="decimal" value="' + esc(l.price_ttc) + '"></label>' +
-      '<div class="qline-tot"><span>PU HT ' + esc(fmtMoney2(t.pu_ht)) + '</span><b data-tot>' + esc(fmtMoney2(t.total_ttc)) + ' TTC</b></div></div></div>';
+      '<label><span>' + (editorCur() === 'CHF' ? 'Prix CHF' : 'Prix TTC') + '</span><input data-f="price_ttc" type="number" step="0.01" min="0" inputmode="decimal" value="' + esc(l.price_ttc) + '"></label>' +
+      '<div class="qline-tot">' + lineTotHtml(l) + '</div></div></div>';
   }
 
   function viewQuoteEditor(id, params) {
@@ -1153,7 +1208,7 @@
 
     html += '<div class="grid-2">';
     // Générateur rapide
-    html += card('Remplissage rapide', '<div class="pad qgen">' +
+    html += card('Remplissage rapide', '<div class="pad qgen">' + curChips() +
       '<div class="seg-btns">' + Object.entries(QUOTE_KINDS).map(([k, v]) => '<button type="button" class="chip' + (editor.kind === k ? ' on' : '') + '" data-action="q-kind" data-kind="' + k + '">' + esc(v.label) + '</button>').join('') + '</div>' +
       (editor.kind !== 'plancher' ? '<label class="field' + (editor.kind !== 'radiateurs' ? ' half' : '') + '"><span>Nombre de radiateurs</span>' +
         '<input id="q-rad" type="number" min="0" inputmode="numeric" value="' + esc(editor.rad) + '"></label>' : '') +
@@ -1175,7 +1230,7 @@
     html += '<section class="card span-2"><header class="card-head"><h3>Lignes du devis</h3></header><div class="qlines" id="qlines">' +
       (e.lines.length ? e.lines.map(lineHtml).join('') : empty('Aucune ligne : utilisez le remplissage rapide ou ajoutez une prestation.')) + '</div>' +
       '<div class="qadd"><select id="q-add-item"><option value="">+ Ajouter une prestation du catalogue…</option>' +
-      catalog().map((it) => '<option value="' + esc(it.id) + '">' + esc(it.label) + ' — ' + esc(fmtMoney2(it.price_ttc)) + '</option>').join('') +
+      catalog().map((it) => '<option value="' + esc(it.id) + '">' + esc(it.label) + ' — ' + esc(fmtCur(priceIn(it, editorCur()), editorCur())) + '</option>').join('') +
       '<option value="__free">Ligne libre</option></select></div>' +
       '<div class="qtotals" id="qtotals">' + editorTotalsHtml() + '</div></section>';
     html += '</div>';
@@ -1200,14 +1255,13 @@
       if (!line || !el.dataset.f) return;
       const l = editor.q.lines[Number(line.dataset.i)];
       l[el.dataset.f] = ['qty', 'price_ttc'].includes(el.dataset.f) ? (el.value === '' ? 0 : Number(el.value)) : el.value;
-      const t = QuotePdf.computeTotals([l], company().vat_rate).rows[0];
-      line.querySelector('.qline-tot').innerHTML = '<span>PU HT ' + esc(fmtMoney2(t.pu_ht)) + '</span><b data-tot>' + esc(fmtMoney2(t.total_ttc)) + ' TTC</b>';
+      line.querySelector('.qline-tot').innerHTML = lineTotHtml(l);
       $('#qtotals').innerHTML = editorTotalsHtml();
     });
     const add = $('#q-add-item');
     add.addEventListener('change', () => {
       if (!add.value) return;
-      editor.q.lines.push(add.value === '__free' ? { label: '', description: '', unit: 'u', qty: 1, price_ttc: 0 } : lineFrom(catalogItem(add.value), 1));
+      editor.q.lines.push(add.value === '__free' ? Object.assign({ label: '', description: '', unit: 'u', qty: 1, price_ttc: 0 }, curMark(editorCur())) : lineFrom(catalogItem(add.value), 1, editorCur()));
       render();
       const last = document.querySelectorAll('.qline-label'); if (last.length) last[last.length - 1].focus();
     });
@@ -1219,7 +1273,11 @@
     const lines = e.lines.filter((l) => String(l.label || '').trim() || Number(l.price_ttc));
     if (!lines.length) throw new Error('Ajoutez au moins une ligne au devis.');
     if (lines.some((l) => !String(l.label || '').trim())) throw new Error('Chaque ligne doit avoir une désignation.');
-    const t = QuotePdf.computeTotals(lines, company().vat_rate);
+    const cur = editorCur();
+    lines.forEach((l) => setLineCur(l, cur));
+    const t = QuotePdf.computeTotals(lines, vatFor(cur));
+    // Le numéro porte « -CHF » : la page de signature sait ainsi dans quelle devise afficher le montant
+    const refCur = (r) => String(r || '').replace(/-CHF$/, '') + (cur === 'CHF' ? '-CHF' : '');
     const patch = { title: e.title.trim(), project_address: e.project_address.trim(), issue_date: e.issue_date || null, valid_until: e.valid_until || null,
       notes: e.notes, lines, amount: t.ttc, total_ht: t.ht, total_tva: t.tva };
     let row;
@@ -1227,11 +1285,13 @@
       const before = S.data.quotes.find((x) => x.id === editor.id);
       // Contenu modifié après envoi : l'ancien lien de signature ne doit plus servir
       if (before && before.sign_status === 'envoye') Object.assign(patch, { sign_status: 'aucune', sign_sent_at: null, sign_expires_at: null });
+      if (before && before.reference && refCur(before.reference) !== before.reference) patch.reference = refCur(before.reference);
       row = await S.update('quotes', editor.id, patch);
+      editor.q.reference = row.reference;
     } else {
-      const reference = await S.nextQuoteReference();
+      const reference = refCur(await S.nextQuoteReference());
       row = await S.insert('quotes', Object.assign(patch, { client_id: editor.clientId, reference, status: 'brouillon', sent_date: null }));
-      await logActivity(editor.clientId, 'note', 'Devis ' + reference + ' créé (' + fmtMoney2(t.ttc) + ' TTC)');
+      await logActivity(editor.clientId, 'note', 'Devis ' + reference + ' créé (' + fmtCur(t.ttc, cur) + (cur === 'CHF' ? ')' : ' TTC)'));
       editor.id = row.id; editor.key = row.id; editor.q.reference = reference;
     }
     editor.q.lines = lines;
@@ -1239,7 +1299,7 @@
   }
 
   async function quotePdfBytes(q) {
-    return QuotePdf.build(q, client(q.client_id) || {}, company());
+    return QuotePdf.build(q, client(q.client_id) || {}, docCompany(q, company()));
   }
 
   const quoteFileName = (q) => 'Devis-' + String(q.reference || 'devis').replace(/[^\w-]+/g, '_') + '.pdf';
@@ -1261,7 +1321,7 @@
   async function invoicePdfBytes(inv) {
     const ref = inv.ref_invoice_id ? S.data.invoices.find((x) => x.id === inv.ref_invoice_id) : null;
     const c = inv.client_snapshot || clientSnapshot(client(inv.client_id) || {});
-    return QuotePdf.build(Object.assign({}, inv, { reference: inv.number || '(numéro attribué à l’émission)', ref_number: ref ? ref.number : '' }), c, pdfCompany(), { kind: inv.kind });
+    return QuotePdf.build(Object.assign({}, inv, { reference: inv.number || '(numéro attribué à l’émission)', ref_number: ref ? ref.number : '' }), c, docCompany(inv, pdfCompany()), { kind: inv.kind });
   }
 
   // PDF officiel : conservé tel qu'émis (la facture ne change plus ensuite)
@@ -1301,7 +1361,7 @@
       title = 'Avoir — ' + (ref.title || 'facture ' + ref.number);
     } else if (q && Array.isArray(q.lines)) { lines = JSON.parse(JSON.stringify(q.lines)); title = q.title || ''; }
     else if (q) { lines = [{ label: q.title || 'Prestation selon devis ' + (q.reference || ''), description: '', unit: 'forfait', qty: 1, price_ttc: Number(q.amount) || 0 }]; title = q.title || ''; }
-    else { lines = linesFor(kindFromClient(c), c.radiators_count, c.loops_count); title = QUOTE_KINDS[kindFromClient(c)].title; }
+    else { lines = linesFor(kindFromClient(c), c.radiators_count, c.loops_count, c.country === 'CH' ? 'CHF' : 'EUR'); title = QUOTE_KINDS[kindFromClient(c)].title; }
     editor = { doc: 'invoice', key, id: null, clientId: c.id, kind: ref ? 'avoir' : 'facture', refId: ref ? ref.id : null, quoteId: q ? q.id : null,
       q: { title, project_address: (q && q.project_address) || (ref && ref.project_address) || clientAddress(c), service_date: ref ? ref.service_date : lastServiceDate(c.id),
         due_date: '', notes: q ? 'Devis ' + (q.reference || '') : '', paid_method: opts.paidMethod || '', paid_at: opts.paidAt || '', lines } };
@@ -1315,7 +1375,9 @@
     const c = client(cid);
     if (!c) return pageHead('Facture', '', '', '#/factures') + empty('Client introuvable.');
     const key = 'inv:' + (id || [cid, params.get('quote') || '', params.get('avoir') || '', params.get('copie') || ''].join(':'));
-    if (!editor || editor.key !== key) startInvoiceEditor(key, inv, { clientId: cid, quoteId: params.get('quote'), refId: params.get('avoir'), copyId: params.get('copie'), paidMethod: params.get('mode'), paidAt: params.get('date') });
+    const fresh = !editor || editor.key !== key;
+    if (fresh) startInvoiceEditor(key, inv, { clientId: cid, quoteId: params.get('quote'), refId: params.get('avoir'), copyId: params.get('copie'), paidMethod: params.get('mode'), paidAt: params.get('date') });
+    if (fresh) editor.cur = editor.q.lines.length ? docCur(editor.q) : (c.country === 'CH' ? 'CHF' : 'EUR');
     const e = editor.q, isAvoir = editor.kind === 'avoir';
     const ref = editor.refId ? S.data.invoices.find((x) => x.id === editor.refId) : null;
 
@@ -1332,10 +1394,10 @@
         '<label class="field half"><span>Déjà réglée ?</span><select data-q="paid_method"><option value="">Non, à payer</option>' + PAY_MODES.map((m) => '<option' + (e.paid_method === m ? ' selected' : '') + '>' + m + '</option>').join('') + '</select></label>' +
         '<label class="field half"><span>Date du règlement</span><input type="date" data-q="paid_at" value="' + esc(e.paid_at) + '"></label>' +
         '<p class="muted small" style="grid-column:1/-1">Si le client a déjà payé, la facture portera la mention « acquittée ».</p></div>');
-    html += '<section class="card span-2"><header class="card-head"><h3>Lignes</h3></header><div class="qlines" id="qlines">' +
+    html += '<section class="card span-2"><header class="card-head"><h3>Lignes</h3></header>' + (isAvoir ? '' : '<div class="pad">' + curChips() + '</div>') + '<div class="qlines" id="qlines">' +
       (e.lines.length ? e.lines.map(lineHtml).join('') : empty('Aucune ligne.')) + '</div>' +
       '<div class="qadd"><select id="q-add-item"><option value="">+ Ajouter une prestation du catalogue…</option>' +
-      catalog().map((it) => '<option value="' + esc(it.id) + '">' + esc(it.label) + ' — ' + esc(fmtMoney2(it.price_ttc)) + '</option>').join('') +
+      catalog().map((it) => '<option value="' + esc(it.id) + '">' + esc(it.label) + ' — ' + esc(fmtCur(priceIn(it, editorCur()), editorCur())) + '</option>').join('') +
       '<option value="__free">Ligne libre</option></select></div>' +
       '<div class="qtotals" id="qtotals">' + editorTotalsHtml() + '</div></section></div>';
     html += '<div class="qactions"><button class="btn btn-ghost" data-action="inv-preview">Aperçu PDF</button>' +
@@ -1350,7 +1412,10 @@
     const lines = e.lines.filter((l) => String(l.label || '').trim() || Number(l.price_ttc));
     if (!lines.length) throw new Error('Ajoutez au moins une ligne.');
     if (lines.some((l) => !String(l.label || '').trim())) throw new Error('Chaque ligne doit avoir une désignation.');
-    const t = QuotePdf.computeTotals(lines, company().vat_rate);
+    const cur = editorCur();
+    // Avoir : garde le cours de la facture annulée
+    if (editor.kind !== 'avoir') lines.forEach((l) => setLineCur(l, cur));
+    const t = QuotePdf.computeTotals(lines, vatFor(cur));
     if (editor.kind === 'facture' && t.ttc <= 0) throw new Error('Le montant de la facture doit être positif.');
     if (editor.kind === 'avoir' && t.ttc >= 0) throw new Error('Le montant d’un avoir doit être négatif.');
     if (e.paid_method && !e.paid_at) e.paid_at = ymd(new Date());
@@ -1384,7 +1449,7 @@
     const path = 'factures/' + inv.number + '.pdf';
     await S.putFile(path, bytes);
     const row = await S.update('invoices', inv.id, { pdf_path: path });
-    await logActivity(inv.client_id, 'note', invTitle(row) + ' émis' + (row.kind === 'avoir' ? '' : 'e') + ' (' + fmtMoney2(row.total_ttc) + ' TTC)');
+    await logActivity(inv.client_id, 'note', invTitle(row) + ' émis' + (row.kind === 'avoir' ? '' : 'e') + ' (' + fmtInv(row) + ')');
     if (row.status === 'payee') await markClientDone(row.client_id);
     // Copie d'archive dans le Google Drive (dossier « CRM Alpes Désembouage / Factures / AAAA »), sans bloquer
     if (emailReady()) {
@@ -1397,7 +1462,7 @@
   function invoiceRows(list) {
     return '<div class="list">' + list.map((inv) => {
       const c = inv.client_snapshot || client(inv.client_id) || {};
-      return '<button class="row" data-action="open-invoice" data-id="' + inv.id + '"><div class="row-main"><div class="row-title">' + esc(invTitle(inv)) + ' · ' + esc(fmtMoney2(inv.total_ttc)) + '</div>' +
+      return '<button class="row" data-action="open-invoice" data-id="' + inv.id + '"><div class="row-main"><div class="row-title">' + esc(invTitle(inv)) + ' · ' + esc(fmtInv(inv)) + '</div>' +
         '<div class="row-sub">' + esc(c.name || '') + (inv.title ? ' · ' + esc(inv.title) : '') + (inv.issue_date ? ' · émise le ' + esc(fmtDate(inv.issue_date)) : '') + '</div></div>' +
         invBadge(inv) + '</button>';
     }).join('') + '</div>';
@@ -1406,13 +1471,13 @@
   function invoiceEmailText(inv, c) {
     const isAvoir = inv.kind === 'avoir', co = company();
     if (isAvoir) {
-      return 'Bonjour,\n\nVous trouverez ci-joint votre avoir n° ' + inv.number + ' d\'un montant de ' + fmtMoney2(Math.abs(inv.total_ttc)) + ' TTC.' +
+      return 'Bonjour,\n\nVous trouverez ci-joint votre avoir n° ' + inv.number + ' d\'un montant de ' + fmtCur(Math.abs(inv.total_ttc), docCur(inv)) + (docCur(inv) === 'CHF' ? '.' : ' TTC.') +
         '\n\nJe vous remercie de votre confiance.\n\nBien cordialement,\n\nSébastien Tilliet\n' + co.name;
     }
     // Payée : facture « acquittée » ; sinon on renvoie vers l'IBAN imprimé sur la facture
     const intro = inv.paid_at
       ? 'Vous trouverez ci-joint votre facture acquittée n° ' + inv.number + ' pour le désembouage de votre circuit de chauffage. Elle a bien été réglée le ' + fmtDate(inv.paid_at) + ', merci !'
-      : 'Vous trouverez ci-joint votre facture n° ' + inv.number + ' d\'un montant de ' + fmtMoney2(inv.total_ttc) + ' TTC pour le désembouage de votre circuit de chauffage.\n\nL\'IBAN pour le virement se trouve sur la facture.';
+      : 'Vous trouverez ci-joint votre facture n° ' + inv.number + ' d\'un montant de ' + fmtInv(inv) + (docCur(inv) === 'CHF' ? '' : ' TTC') + ' pour le désembouage de votre circuit de chauffage.\n\nL\'IBAN pour le virement se trouve sur la facture.';
     // Demande d'avis Google, sous le nom : la ligne du lien devient le bouton « ⭐ Laisser un avis Google » dans l'e-mail
     const review = co.review_link ? '\n\n' + co.review_link : '';
     return 'Bonjour,\n\n' + intro + '\n\nJe vous remercie de votre confiance.\n\nBien cordialement,\n\nSébastien Tilliet\n' + co.name + review;
@@ -1430,11 +1495,11 @@
     const isAvoir = inv.kind === 'avoir', draft = inv.status === 'brouillon';
     const ref = inv.ref_invoice_id ? S.data.invoices.find((x) => x.id === inv.ref_invoice_id) : null;
     const avoirs = S.data.invoices.filter((x) => x.ref_invoice_id === inv.id && x.status !== 'brouillon');
-    let body = '<div class="pay-head"><span class="pay-amount">' + esc(fmtMoney2(inv.total_ttc)) + '</span><span class="muted">' + esc(invTitle(inv)) + ' · ' + esc(c.name) + '</span>' +
+    let body = '<div class="pay-head"><span class="pay-amount">' + esc(fmtInv(inv)) + '</span><span class="muted">' + esc(invTitle(inv)) + ' · ' + esc(c.name) + '</span>' +
       '<span class="small muted">' + invBadge(inv) +
       (inv.issue_date ? ' · émise le ' + esc(fmtDate(inv.issue_date)) : '') + '</span></div>';
     if (ref) body += '<p class="center small">Avoir sur la facture <b>' + esc(ref.number) + '</b></p>';
-    if (avoirs.length) body += '<p class="center small">Avoir(s) : ' + avoirs.map((a) => esc(a.number) + ' (' + esc(fmtMoney2(a.total_ttc)) + ')').join(', ') + '</p>';
+    if (avoirs.length) body += '<p class="center small">Avoir(s) : ' + avoirs.map((a) => esc(a.number) + ' (' + esc(fmtInv(a)) + ')').join(', ') + '</p>';
     if (inv.status === 'payee') body += '<div class="pay-done">✓ Payée le ' + esc(fmtDate(inv.paid_at)) + (inv.payment_method ? ' · ' + esc(inv.payment_method) : '') + '</div>';
     if (inv.sent_at) body += '<p class="center muted small">Envoyée par e-mail le ' + esc(fmt(inv.sent_at, { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })) + '</p>';
 
@@ -1466,7 +1531,7 @@
         onSubmit: async (v) => {
           await S.update('invoices', inv.id, { status: 'payee', paid_at: v.paid_at, payment_method: v.payment_method });
           await markClientDone(inv.client_id);
-          if (inv.client_id) await logActivity(inv.client_id, 'note', 'Facture ' + inv.number + ' payée (' + v.payment_method.toLowerCase() + ', ' + fmtMoney2(inv.total_ttc) + ')');
+          if (inv.client_id) await logActivity(inv.client_id, 'note', 'Facture ' + inv.number + ' payée (' + v.payment_method.toLowerCase() + ', ' + fmtInv(inv) + ')');
           toast('Facture marquée comme payée');
         }
       }));
@@ -1492,9 +1557,9 @@
       .sort((a, b) => String(b.number || 'zz' + b.created_at).localeCompare(String(a.number || 'zz' + a.created_at)));
     const due = S.data.invoices.filter((x) => x.status === 'emise' && x.kind === 'facture');
     const year = String(new Date().getFullYear());
-    const ca = S.data.invoices.filter((x) => x.status !== 'brouillon' && String(x.issue_date || '').startsWith(year)).reduce((s, x) => s + Number(x.total_ttc || 0), 0);
+    const ca = S.data.invoices.filter((x) => x.status !== 'brouillon' && String(x.issue_date || '').startsWith(year)).reduce((s, x) => s + toEur(x, x.total_ttc), 0);
     let html = pageHead('Factures', S.data.invoices.filter((x) => x.status !== 'brouillon').length + ' émise(s)');
-    html += '<div class="kpis">' + kpi('Facturé en ' + year, fmtMoney(ca), '#/factures', 'TTC, avoirs déduits') + kpi('À encaisser', fmtMoney(due.reduce((s, x) => s + Number(x.total_ttc), 0)), '#/factures?s=impayees', due.length + ' facture(s)') + '</div>';
+    html += '<div class="kpis">' + kpi('Facturé en ' + year, fmtMoney(ca), '#/factures', 'TTC, avoirs déduits') + kpi('À encaisser', fmtMoney(due.reduce((s, x) => s + toEur(x, x.total_ttc), 0)), '#/factures?s=impayees', due.length + ' facture(s)') + '</div>';
     html += '<div class="chips" style="margin-bottom:12px">' + [['', 'Toutes'], ['impayees', 'À payer'], ['payee', 'Payées'], ['brouillon', 'Brouillons']]
       .map(([k, l]) => '<a class="chip' + (st === k ? ' on' : '') + '" href="#/factures' + (k ? '?s=' + k : '') + '">' + l + '</a>').join('') + '</div>';
     html += '<section class="card flush">' + (list.length ? invoiceRows(list) : empty('Aucune facture. Créez-en une depuis la fiche d’un client ou depuis un devis accepté.')) + '</section>';
@@ -1518,18 +1583,18 @@
       const q = S.data.quotes.filter((x) => x.client_id === c.id && x.status === 'envoye').sort((x, y) => String(y.created_at).localeCompare(String(x.created_at)))[0];
       if (!q && c.status !== 'rdv' && c.status !== 'devis') return;
       seen.add(c.id);
-      rdvs.push({ c, appt: a, q: q || null, amount: q ? Number(q.amount || 0) : 0 });
+      rdvs.push({ c, appt: a, q: q || null, amount: q ? toEur(q, q.amount) : 0 });
     });
     const pending = S.data.quotes.filter((q) => q.status === 'envoye' && !seen.has(q.client_id));
     const m = {};
     const row = (k) => (m[k] = m[k] || { ht: 0, ttc: 0, nb: 0, paid: 0, due: 0, todo: 0, nbTodo: 0, rdv: 0, nbRdv: 0 });
     invs.forEach((i) => {
       const r = row(monthKey(i.issue_date || i.created_at));
-      r.ttc += Number(i.total_ttc || 0);
-      r.ht += Number(i.total_ht != null ? i.total_ht : i.total_ttc || 0);
+      r.ttc += toEur(i, i.total_ttc);
+      r.ht += toEur(i, i.total_ht != null ? i.total_ht : i.total_ttc);
       if (i.kind === 'facture') r.nb++;
-      if (i.status === 'emise' && i.kind === 'facture') r.due += Number(i.total_ttc || 0);
-      if (i.status === 'payee') row(monthKey(i.paid_at || i.issue_date)).paid += Number(i.total_ttc || 0);
+      if (i.status === 'emise' && i.kind === 'facture') r.due += toEur(i, i.total_ttc);
+      if (i.status === 'payee') row(monthKey(i.paid_at || i.issue_date)).paid += toEur(i, i.total_ttc);
     });
     todo.forEach((j) => { const r = row(jobMonth(j) || 'np'); r.todo += j.amount; r.nbTodo++; });
     rdvs.forEach((x) => { const r = row(monthKey(x.appt.start_at)); r.rdv += x.amount; r.nbRdv++; });
@@ -1565,14 +1630,14 @@
     d.invs.filter((i) => String(i.issue_date || i.created_at).startsWith(year)).sort((a, b) => String(a.issue_date).localeCompare(String(b.issue_date)) || String(a.number).localeCompare(String(b.number))).forEach((i) => {
       const c = client(i.client_id) || i.client_snapshot || {};
       lines.push([i.kind === 'avoir' ? 'Avoir' : 'Facture', i.number || '', i.issue_date || '', c.name || '', c.city || '', i.title || '',
-        Number(i.total_ht != null ? i.total_ht : i.total_ttc || 0), Number(i.total_tva || 0), Number(i.total_ttc || 0),
-        i.status === 'payee' ? 'Payée' : 'À payer', i.paid_at || '', PAY_METHODS[i.payment_method] || i.payment_method || '']);
+        toEur(i, i.total_ht != null ? i.total_ht : i.total_ttc), toEur(i, i.total_tva), toEur(i, i.total_ttc),
+        i.status === 'payee' ? 'Payée' : 'À payer', i.paid_at || '', PAY_METHODS[i.payment_method] || i.payment_method || '', docCur(i) === 'CHF' ? Number(i.total_ttc) : '', docCur(i) === 'CHF' ? String(chfLine(i).fx).replace('.', ',') : '']);
     });
     d.todo.forEach((j) => lines.push(['À facturer (devis signé)', (j.q && j.q.reference) || '', j.appt ? j.appt.start_at.slice(0, 10) : '', j.c.name || '', j.c.city || '', (j.q && j.q.title) || '',
-      j.q && j.q.total_ht != null ? Number(j.q.total_ht) : '', j.q && j.q.total_tva != null ? Number(j.q.total_tva) : '', j.amount, j.appt ? 'RDV prévu' : 'À planifier', '', '']));
+      j.q && j.q.total_ht != null ? toEur(j.q, j.q.total_ht) : '', j.q && j.q.total_tva != null ? toEur(j.q, j.q.total_tva) : '', j.amount, j.appt ? 'RDV prévu' : 'À planifier', '', '']));
     d.rdvs.forEach((x) => lines.push(['RDV pris · devis à signer', (x.q && x.q.reference) || '', x.appt.start_at.slice(0, 10), x.c.name || '', x.c.city || '', (x.q && x.q.title) || '',
-      x.q && x.q.total_ht != null ? Number(x.q.total_ht) : '', x.q && x.q.total_tva != null ? Number(x.q.total_tva) : '', x.amount, x.q ? 'Devis envoyé' : 'Pas de devis', '', '']));
-    downloadCsv('factures-detail-' + year + '.csv', ['Type', 'Numéro', 'Date', 'Client', 'Ville', 'Objet', 'HT', 'TVA', 'TTC', 'État', 'Payée le', 'Mode de paiement'], lines);
+      x.q && x.q.total_ht != null ? toEur(x.q, x.q.total_ht) : '', x.q && x.q.total_tva != null ? toEur(x.q, x.q.total_tva) : '', x.amount, x.q ? 'Devis envoyé' : 'Pas de devis', '', '']));
+    downloadCsv('factures-detail-' + year + '.csv', ['Type', 'Numéro', 'Date', 'Client', 'Ville', 'Objet', 'HT', 'TVA', 'TTC', 'État', 'Payée le', 'Mode de paiement', 'Montant en CHF', 'Cours (1 CHF en €)'], lines);
   }
 
   function viewSynthese(params) {
@@ -1584,10 +1649,10 @@
     const keys = synthMonths(d, year);
     const sum = (f) => keys.reduce((s, k) => s + (m[k] ? m[k][f] : 0), 0);
     const max = Math.max(1, ...keys.map((k) => (m[k] ? Math.max(0, m[k].ttc) + m[k].todo + m[k].rdv : 0)));
-    const allDue = d.invs.filter((i) => i.status === 'emise' && i.kind === 'facture').reduce((s, i) => s + Number(i.total_ttc || 0), 0);
+    const allDue = d.invs.filter((i) => i.status === 'emise' && i.kind === 'facture').reduce((s, i) => s + toEur(i, i.total_ttc), 0);
     const allTodo = d.todo.reduce((s, j) => s + j.amount, 0);
     const allRdv = d.rdvs.reduce((s, x) => s + x.amount, 0);
-    const pendingAmt = d.pending.reduce((s, q) => s + Number(q.amount || 0), 0);
+    const pendingAmt = d.pending.reduce((s, q) => s + toEur(q, q.amount), 0);
 
     let html = pageHead('Synthèse', 'Ce qui a été facturé et ce qui reste à facturer, mois par mois',
       '<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn btn-ghost btn-sm" data-action="synth-export" data-year="' + year + '">' + icon('doc') + 'Export mensuel</button>' +
@@ -1650,7 +1715,7 @@
   // Chiffre facturé (factures émises moins avoirs) et clients signés pour une liste de prospects
   function revenueFor(clientIds) {
     const set = new Set(clientIds);
-    const billed = S.data.invoices.filter((i) => set.has(i.client_id) && i.status !== 'brouillon').reduce((s, i) => s + Number(i.total_ttc || 0), 0);
+    const billed = S.data.invoices.filter((i) => set.has(i.client_id) && i.status !== 'brouillon').reduce((s, i) => s + toEur(i, i.total_ttc), 0);
     const won = S.data.clients.filter((c) => set.has(c.id) && (isClient(c) || S.data.quotes.some((q) => q.client_id === c.id && q.status === 'accepte'))).length;
     return { billed, won };
   }
@@ -1740,12 +1805,12 @@
       const inv = S.data.invoices.filter((i) => i.kind === 'facture' && i.status !== 'annulee' && (i.quote_id === q.id || (!i.quote_id && i.client_id === q.client_id && !usedInvoices.has(i.id))))
         .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))[0] || null;
       if (inv) usedInvoices.add(inv.id);
-      jobs.push({ key: 'q' + q.id, q, c, appt, inv, amount: Number(q.amount || 0) });
+      jobs.push({ key: 'q' + q.id, q, c, appt, inv, amount: toEur(q, q.amount) });
     });
     S.data.invoices.filter((i) => i.kind === 'facture' && i.status !== 'brouillon' && i.status !== 'annulee' && !usedInvoices.has(i.id)).forEach((i) => {
       const c = client(i.client_id) || i.client_snapshot || { name: 'Client' };
       const appt = S.data.appointments.filter((a) => a.client_id === i.client_id && a.status === 'termine').sort((a, b) => b.start_at.localeCompare(a.start_at))[0] || null;
-      jobs.push({ key: 'i' + i.id, q: null, c, appt, inv: i, amount: Number(i.total_ttc || 0) });
+      jobs.push({ key: 'i' + i.id, q: null, c, appt, inv: i, amount: toEur(i, i.total_ttc) });
     });
     jobs.forEach((j) => {
       const paidByPayment = j.appt && S.data.payments.some((p) => p.appointment_id === j.appt.id && p.status === 'paye');
@@ -1771,7 +1836,7 @@
     const unpaidNoInvoice = !j.inv && j.stage !== 'paye' && j.stage !== 'a_planifier';
     return '<div class="job" style="--c:' + st.color + '">' +
       '<div class="job-main"><a class="job-title" href="#/clients/' + j.c.id + '">' + esc(j.c.name) + '</a>' +
-      '<div class="job-sub">' + esc((j.q && (j.q.title || 'Devis ' + (j.q.reference || ''))) || (j.inv && j.inv.title) || '') + ' · <b>' + esc(fmtMoney2(j.amount)) + '</b></div></div>' +
+      '<div class="job-sub">' + esc((j.q && (j.q.title || 'Devis ' + (j.q.reference || ''))) || (j.inv && j.inv.title) || '') + ' · <b>' + esc(j.q ? fmtCur(j.q.amount, docCur(j.q)) : fmtInv(j.inv)) + '</b></div></div>' +
       '<div class="job-steps">' +
       '<span class="job-step' + (j.appt ? ' on' : '') + '"><small>RDV</small>' + esc(rdv) + '</span>' +
       '<span class="job-step' + (j.appt && j.appt.status === 'termine' ? ' on' : '') + '"><small>Intervention</small>' + (j.appt && j.appt.status === 'termine' ? 'Faite' : 'À faire') + '</span>' +
@@ -1850,7 +1915,7 @@
   function suggestedAmount(c) {
     const q = S.data.quotes.filter((x) => x.client_id === c.id && x.status === 'accepte' && x.amount).sort((a, b) => String(b.sent_date).localeCompare(String(a.sent_date)))[0];
     if (!q) return null;
-    const rest = Number(q.amount) - paidTotal(c.id);
+    const rest = toEur(q, q.amount) - paidTotal(c.id);
     return rest > 0 ? Math.round(rest * 100) / 100 : null;
   }
 
@@ -2097,7 +2162,7 @@
       const week = S.data.appointments.filter((a) => { const d = new Date(a.start_at); return d >= weekStart && d < weekEnd && a.status !== 'annule'; });
       html += '<div class="kpis">' +
         kpi('Prospects actifs', prospects.length, '#/pipeline') +
-        kpi('Devis en attente', pending.length, '#/pipeline', fmtMoney(pending.reduce((s, q) => s + Number(q.amount || 0), 0))) +
+        kpi('Devis en attente', pending.length, '#/pipeline', fmtMoney(pending.reduce((s, q) => s + toEur(q, q.amount), 0))) +
         kpi('Taux de signature', decided.length ? Math.round((won.length / decided.length) * 100) + ' %' : '—', '#/pipeline', won.length + ' / ' + decided.length + ' devis') +
         kpi('RDV cette semaine', week.length, '#/agenda') + '</div>';
     }
@@ -2138,7 +2203,7 @@
       html += card('Devis à relancer', toFollow.length ? '<div class="list">' + toFollow.map((q) => {
         const c = client(q.client_id);
         return '<div class="row"><a class="row-main" href="#/clients/' + c.id + '"><div class="row-title">' + esc(c.name) + '</div>' +
-          '<div class="row-sub">' + esc(q.reference || 'Devis') + ' · ' + fmtMoney(q.amount) + ' · envoyé ' + relTime(q.sent_date) + '</div></a>' +
+          '<div class="row-sub">' + esc(q.reference || 'Devis') + ' · ' + esc(fmtQuote(q)) + ' · envoyé ' + relTime(q.sent_date) + '</div></a>' +
           '<button class="btn btn-ghost btn-sm" data-action="sms-quote" data-quote="' + q.id + '">' + icon('sms') + 'Relancer</button></div>';
       }).join('') + '</div>' : empty('Aucun devis en attente depuis plus de 7 jours.'));
 
@@ -2406,7 +2471,7 @@
 
     if (S.isAdmin()) {
       html += card('Devis', (quotes.length ? '<div class="list">' + quotes.map((q) =>
-        '<button class="row" data-action="open-quote" data-quote="' + q.id + '"><div class="row-main"><div class="row-title">' + esc(q.reference || 'Devis') + ' · ' + fmtMoney(q.amount) + '</div>' +
+        '<button class="row" data-action="open-quote" data-quote="' + q.id + '"><div class="row-main"><div class="row-title">' + esc(q.reference || 'Devis') + ' · ' + esc(fmtQuote(q)) + '</div>' +
         '<div class="row-sub">' + (q.title ? esc(q.title) + ' · ' : '') + (q.status === 'brouillon' ? 'Brouillon du ' + fmtDate(q.issue_date || q.created_at) : 'Envoyé le ' + fmtDate(q.sent_date || q.issue_date)) + (q.notes ? ' · ' + esc(q.notes) : '') + '</div></div>' + signBadge(q) + badge(QUOTE_STATUS, q.status) + '</button>').join('') + '</div>'
         : empty('Aucun devis pour ce client.')) + '<p class="muted small pad">Créez le devis ici : les coordonnées et l’installation du client sont reprises automatiquement. Un devis déjà fait ailleurs ? <button class="link" data-action="new-quote" data-client="' + c.id + '">Importer un PDF</button></p>',
         '<button class="btn btn-primary btn-sm" data-action="new-crm-quote" data-client="' + c.id + '">' + icon('plus') + 'Créer un devis</button>');
@@ -2461,7 +2526,7 @@
     html += '<div class="board">';
     Object.entries(STATUS).filter(([k]) => k !== 'indesirable').forEach(([k, v]) => {
       const items = S.data.clients.filter((c) => c.status === k).sort((a, b) => b.created_at.localeCompare(a.created_at));
-      const amount = items.reduce((s, c) => s + S.data.quotes.filter((q) => q.client_id === c.id && (k === 'client' || k === 'termine' ? q.status === 'accepte' : q.status === 'envoye')).reduce((x, q) => x + Number(q.amount || 0), 0), 0);
+      const amount = items.reduce((s, c) => s + S.data.quotes.filter((q) => q.client_id === c.id && (k === 'client' || k === 'termine' ? q.status === 'accepte' : q.status === 'envoye')).reduce((x, q) => x + toEur(q, q.amount), 0), 0);
       html += '<div class="col" data-status="' + k + '" style="--c:' + v.color + '"><div class="col-head"><span>' + esc(v.label) + '</span><b>' + items.length + '</b></div>' +
         (amount && (k === 'devis' || k === 'client' || k === 'termine') ? '<div class="col-sum">' + fmtMoney(amount) + '</div>' : '') +
         '<div class="col-body">' + items.map((c) => {
@@ -2578,6 +2643,9 @@
         f('mediator_name', 'Médiateur de la consommation (nom)', { half: true, placeholder: 'ex. CM2C' }) +
         f('mediator_url', 'Site internet du médiateur', { half: true, placeholder: 'https://…' }) +
         f('mediator_address', 'Adresse postale du médiateur', { half: true }) +
+        '<h4 class="form-section">Clients en Suisse (devis et factures en CHF)</h4>' +
+        f('iban_chf', 'IBAN du compte en francs suisses (si vous en avez un)', { half: true, placeholder: 'sinon l\'IBAN habituel est imprimé' }) +
+        f('ch_vat_number', 'N° de TVA suisse (vide = aucune TVA facturée)', { half: true, placeholder: 'CHE-123.456.789 TVA' }) +
         '</div><div class="form-actions"><button class="btn btn-primary" type="submit">Enregistrer les mentions</button></div></form></section>';
 
       // Catalogue des prestations
@@ -2585,6 +2653,7 @@
         '<div class="list">' + catalog().map((it) => '<button class="row" data-action="cat-edit" data-id="' + esc(it.id) + '"><div class="row-main"><div class="row-title">' + esc(it.label) + '</div>' +
           '<div class="row-sub">' + esc(fmtMoney2(it.price_ttc)) + ' TTC / ' + esc(it.unit) + (it.description ? ' · ' + esc(it.description.slice(0, 70)) + '…' : '') + '</div></div></button>').join('') + '</div>' +
         '<p class="muted small pad">Le remplissage rapide utilise les forfaits « 5 inclus » et les lignes « supplémentaires » de chaque type (radiateurs, plancher, mixte).</p>' +
+        '<p class="pad">Tarifs Suisse : forfait <b>' + esc(fmtCur(chf().base, 'CHF')) + '</b> · élément supplémentaire <b>' + esc(fmtCur(chf().extra, 'CHF')) + '</b> <button class="link" data-action="chf-prices">Modifier</button></p>' +
         '<div class="pad numbering"><span>Numérotation : le prochain devis portera le n° <b id="next-quote-n">…</b></span> <button class="link" data-action="counter-edit" data-key="devis">Modifier</button><br>' +
         '<span>Prochaine facture : <b id="next-inv-n">…</b> · prochain avoir : <b id="next-av-n">…</b></span> <button class="link" data-action="counter-edit" data-key="facture">Modifier</button></div></section>';
 
@@ -3004,6 +3073,7 @@
   }
 
   function renderShell() {
+    refreshChfRate();
     const admin = S.isAdmin();
     const items = [['', 'home', 'Accueil'], ['agenda', 'calendar', 'Agenda'], ['clients', 'users', 'Clients']];
     if (admin) items.push(['pipeline', 'columns', 'Pipeline'], ['chantiers', 'tool', 'Chantiers'], ['carte', 'pin', 'Carte'], ['factures', 'doc', 'Factures'], ['synthese', 'euro', 'Synthèse'], ['pub', 'chart', 'Publicité'], ['site', 'chart', 'Site web'], ['equipe', 'team', 'Équipe']);
@@ -3314,7 +3384,7 @@
         onSubmit: async (v) => {
           await S.update('invoices', inv.id, { status: 'payee', paid_at: v.paid_at, payment_method: v.payment_method });
           await markClientDone(inv.client_id);
-          if (inv.client_id) await logActivity(inv.client_id, 'note', 'Facture ' + inv.number + ' payée (' + v.payment_method.toLowerCase() + ', ' + fmtMoney2(inv.total_ttc) + ')');
+          if (inv.client_id) await logActivity(inv.client_id, 'note', 'Facture ' + inv.number + ' payée (' + v.payment_method.toLowerCase() + ', ' + fmtInv(inv) + ')');
           toast('Marqué comme payé');
         }
       });
@@ -3362,6 +3432,28 @@
       toast('Signature enregistrée'); render();
     },
     'sig-default': () => { $('#sig-editor').innerHTML = defaultSignatureHtml(); toast('Signature par défaut : pensez à enregistrer'); },
+    // Changer la devise du devis / de la facture en cours : les forfaits reprennent leur tarif, le reste est converti
+    'q-cur': (el) => {
+      const from = editorCur(), to = el.dataset.cur;
+      if (from === to) return;
+      editor.cur = to;
+      editor.q.lines.forEach((l) => {
+        const item = catalog().find((x) => x.label === l.label);
+        const p = Number(l.price_ttc) || 0;
+        l.price_ttc = item ? priceIn(item, to) : Math.round(to === 'CHF' ? p / chf().fx : p * chf().fx);
+        setLineCur(l, to);
+      });
+      render();
+    },
+    'chf-prices': () => openForm({
+      title: 'Tarifs pour la Suisse',
+      fields: [
+        { name: 'base', label: 'Forfait 5 éléments (CHF)', type: 'number', step: '0.01', required: true, half: true, inputmode: 'decimal' },
+        { name: 'extra', label: 'Élément supplémentaire (CHF)', type: 'number', step: '0.01', required: true, half: true, inputmode: 'decimal' }
+      ],
+      values: { base: chf().base, extra: chf().extra },
+      onSubmit: async (v) => { await S.saveSetting('chf', Object.assign({}, S.data.settings.chf || {}, { base: v.base, extra: v.extra })); toast('Tarifs suisses enregistrés'); }
+    }),
     'cat-new': () => editCatalogItem(null),
     'cat-edit': (el) => editCatalogItem(catalog().find((x) => x.id === el.dataset.id)),
     'counter-edit': async (el) => {
@@ -3395,10 +3487,10 @@
     'inv-preview': async (el) => {
       el.disabled = true;
       try {
-        const e = editor.q, t = QuotePdf.computeTotals(e.lines, company().vat_rate);
+        const e = editor.q, t = QuotePdf.computeTotals(e.lines, vatFor(editorCur()));
         const ref = editor.refId ? S.data.invoices.find((x) => x.id === editor.refId) : null;
         const bytes = await guard(() => QuotePdf.build(Object.assign({}, e, { reference: '(numéro attribué à l’émission)', issue_date: ymd(new Date()), paid_at: e.paid_method ? (e.paid_at || ymd(new Date())) : null,
-          payment_method: e.paid_method, total_ttc: t.ttc, ref_number: ref ? ref.number : '' }), clientSnapshot(client(editor.clientId)), pdfCompany(), { kind: editor.kind }));
+          payment_method: e.paid_method, total_ttc: t.ttc, ref_number: ref ? ref.number : '' }), clientSnapshot(client(editor.clientId)), docCompany(e, pdfCompany()), { kind: editor.kind }));
         window.open(URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' })), '_blank');
       } catch (e) { /* déjà signalé */ }
       el.disabled = false;
@@ -3422,12 +3514,12 @@
     'q-kind': (el) => {
       editor.kind = el.dataset.kind;
       editor.q.title = QUOTE_KINDS[editor.kind].title;
-      editor.q.lines = linesFor(editor.kind, editor.rad, editor.loops);
+      editor.q.lines = linesFor(editor.kind, editor.rad, editor.loops, editorCur());
       render();
     },
     'q-generate': () => {
       if (!editor.kind) editor.kind = 'radiateurs';
-      editor.q.lines = linesFor(editor.kind, editor.rad, editor.loops);
+      editor.q.lines = linesFor(editor.kind, editor.rad, editor.loops, editorCur());
       editor.q.title = editor.q.title || QUOTE_KINDS[editor.kind].title;
       render(); toast('Lignes remplies');
     },
@@ -3435,7 +3527,7 @@
     'q-preview': async (el) => {
       el.disabled = true;
       try {
-        const bytes = await guard(() => QuotePdf.build(Object.assign({}, editor.q, { reference: editor.q.reference || '(numéro attribué à l’enregistrement)' }), client(editor.clientId), company()));
+        const bytes = await guard(() => QuotePdf.build(Object.assign({}, editor.q, { reference: editor.q.reference || '(numéro attribué à l’enregistrement)' }), client(editor.clientId), docCompany(editor.q, company())));
         window.open(URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' })), '_blank');
       } catch (e) { /* déjà signalé */ }
       el.disabled = false;
