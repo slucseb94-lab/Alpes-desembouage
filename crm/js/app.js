@@ -1,7 +1,7 @@
 // CRM Alpes Désembouage — interface (routeur, vues, formulaires).
 (function () {
   const S = window.Store;
-  const APP_VERSION = '45 — e-mail tarifs';
+  const APP_VERSION = '46 — e-mail tarifs court';
 
   // ================================================================ référentiels
   const STATUS = {
@@ -465,24 +465,19 @@
       'Je vous remercie par avance et reste à votre disposition pour toute question.\n\nBien cordialement,\n\nSébastien Tilliet\n' + company().name;
   }
 
-  // E-mail « Nos tarifs » : prix du catalogue, estimation si le nombre d'éléments est connu, et brochure PDF jointe.
-  // La brochure (docs/tarifs-desembouage.pdf) est en euros : elle n'est pas jointe pour un client en Suisse.
+  // E-mail « Nos tarifs » : court, le détail est dans la brochure PDF jointe et les coordonnées dans la signature.
+  // La brochure (docs/tarifs-desembouage.pdf) est en euros : pour un client en Suisse, les prix en francs sont écrits dans le message.
   const TARIF_PDF = { name: 'Tarifs-Alpes-Desembouage.pdf', url: 'docs/tarifs-desembouage.pdf' };
   function tarifTemplate(c) {
-    const cur = c.country === 'CH' ? 'CHF' : 'EUR', ttc = cur === 'CHF' ? '' : ' TTC';
-    const price = (n) => Number(n).toLocaleString('fr-FR', { style: 'currency', currency: cur, maximumFractionDigits: 2, minimumFractionDigits: Number.isInteger(Number(n)) ? 0 : 2 });
-    const base = priceIn(catalogItem('rad') || DEFAULT_CATALOG[0], cur), extra = priceIn(catalogItem('rad-sup') || DEFAULT_CATALOG[1], cur);
-    const el = elementsToClean(c), n = el ? (el.long.match(/\d+/g) || []).reduce((s, x) => s + Number(x), 0) : 0;
+    const swiss = c.country === 'CH', chfText = (n) => Number(n).toLocaleString('fr-FR') + ' CHF';
     return {
-      label: 'Nos tarifs', subject: 'Nos tarifs de désembouage — ' + company().name, attach: cur === 'EUR' ? TARIF_PDF : null,
-      text: 'Bonjour,\n\nSuite à votre demande, voici nos tarifs pour le désembouage de votre circuit de chauffage' + (cur === 'EUR' ? ' (brochure en pièce jointe)' : '') + ' :\n\n' +
-        '- Forfait désembouage, jusqu\'à ' + INCLUDED + ' radiateurs ou boucles de plancher chauffant : ' + price(base) + ttc + '\n' +
-        '- Radiateur ou boucle supplémentaire : ' + price(extra) + ttc + '\n' +
-        '- Produit de protection du circuit (inhibiteur) : inclus\n\n' +
-        (n ? 'Pour votre installation (' + el.long + '), le montant serait donc de ' + price(base + Math.max(0, n - INCLUDED) * extra) + ttc + '.\n\n' : '') +
-        'Pour recevoir votre devis gratuit et sans engagement, répondez simplement à cet e-mail en m\'indiquant votre adresse' + (n ? ' et votre numéro de téléphone' : ', votre numéro de téléphone') + (n ? '' : ' et le nombre de radiateurs ou de boucles de votre installation') + '.\n\n' +
-        'Vous pouvez aussi me joindre directement au 09 72 98 45 01 ou au ' + company().phone + '.\n\n' +
-        'Bien cordialement,\n\nSébastien Tilliet\n' + company().name
+      label: 'Nos tarifs', subject: 'Nos tarifs de désembouage — ' + company().name, attach: swiss ? null : TARIF_PDF,
+      text: 'Bonjour,\n\n' + (swiss
+        ? 'Suite à notre conversation téléphonique, voici nos tarifs, ainsi que nos coordonnées ci-dessous :\n\n' +
+          '- Forfait désembouage, jusqu\'à ' + INCLUDED + ' radiateurs ou boucles de plancher chauffant : ' + chfText(chf().base) + '\n' +
+          '- Radiateur ou boucle supplémentaire : ' + chfText(chf().extra) + '\n\n'
+        : 'Suite à notre conversation téléphonique, vous trouverez en pièce jointe nos tarifs, ainsi que nos coordonnées ci-dessous.\n\n') +
+        'Je reste à votre disposition pour toute question.\n\nBien cordialement,\n\nSébastien Tilliet'
     };
   }
 
