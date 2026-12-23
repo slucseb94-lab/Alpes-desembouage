@@ -1,7 +1,7 @@
 // CRM Alpes Désembouage — interface (routeur, vues, formulaires).
 (function () {
   const S = window.Store;
-  const APP_VERSION = '44 — adresses suisses';
+  const APP_VERSION = '45 — e-mail tarifs';
 
   // ================================================================ référentiels
   const STATUS = {
@@ -465,6 +465,27 @@
       'Je vous remercie par avance et reste à votre disposition pour toute question.\n\nBien cordialement,\n\nSébastien Tilliet\n' + company().name;
   }
 
+  // E-mail « Nos tarifs » : prix du catalogue, estimation si le nombre d'éléments est connu, et brochure PDF jointe.
+  // La brochure (docs/tarifs-desembouage.pdf) est en euros : elle n'est pas jointe pour un client en Suisse.
+  const TARIF_PDF = { name: 'Tarifs-Alpes-Desembouage.pdf', url: 'docs/tarifs-desembouage.pdf' };
+  function tarifTemplate(c) {
+    const cur = c.country === 'CH' ? 'CHF' : 'EUR', ttc = cur === 'CHF' ? '' : ' TTC';
+    const price = (n) => Number(n).toLocaleString('fr-FR', { style: 'currency', currency: cur, maximumFractionDigits: 2, minimumFractionDigits: Number.isInteger(Number(n)) ? 0 : 2 });
+    const base = priceIn(catalogItem('rad') || DEFAULT_CATALOG[0], cur), extra = priceIn(catalogItem('rad-sup') || DEFAULT_CATALOG[1], cur);
+    const el = elementsToClean(c), n = el ? (el.long.match(/\d+/g) || []).reduce((s, x) => s + Number(x), 0) : 0;
+    return {
+      label: 'Nos tarifs', subject: 'Nos tarifs de désembouage — ' + company().name, attach: cur === 'EUR' ? TARIF_PDF : null,
+      text: 'Bonjour,\n\nSuite à votre demande, voici nos tarifs pour le désembouage de votre circuit de chauffage' + (cur === 'EUR' ? ' (brochure en pièce jointe)' : '') + ' :\n\n' +
+        '- Forfait désembouage, jusqu\'à ' + INCLUDED + ' radiateurs ou boucles de plancher chauffant : ' + price(base) + ttc + '\n' +
+        '- Radiateur ou boucle supplémentaire : ' + price(extra) + ttc + '\n' +
+        '- Produit de protection du circuit (inhibiteur) : inclus\n\n' +
+        (n ? 'Pour votre installation (' + el.long + '), le montant serait donc de ' + price(base + Math.max(0, n - INCLUDED) * extra) + ttc + '.\n\n' : '') +
+        'Pour recevoir votre devis gratuit et sans engagement, répondez simplement à cet e-mail en m\'indiquant votre adresse' + (n ? ' et votre numéro de téléphone' : ', votre numéro de téléphone') + (n ? '' : ' et le nombre de radiateurs ou de boucles de votre installation') + '.\n\n' +
+        'Vous pouvez aussi me joindre directement au 09 72 98 45 01 ou au ' + company().phone + '.\n\n' +
+        'Bien cordialement,\n\nSébastien Tilliet\n' + company().name
+    };
+  }
+
   // E-mail de confirmation d'un rendez-vous (envoyé à la main, depuis le bouton E-mail)
   function apptConfirmText(a, c) {
     const d = new Date(a.start_at), h = (x) => x.getHours() + 'h' + (x.getMinutes() ? pad(x.getMinutes()) : '');
@@ -492,6 +513,8 @@
     if (!c.email) { toast("Aucune adresse e-mail sur cette fiche.", true); return; }
     const tpls = opts.templates || [];
     const chosen = tpls.find((t) => t.preferred) || tpls[0];
+    let current = chosen; // modèle affiché (il peut avoir sa propre pièce jointe)
+    const attachNote = () => { const names = (opts.attachments || []).concat(current && current.attach ? [current.attach] : []).map((a) => a.name); return names.length ? ' <b>Pièce jointe : ' + esc(names.join(', ')) + '</b>' : ''; };
     const text0 = chosen ? chosen.text : opts.text || ('Bonjour ' + c.name + ',\n\n' + emailSignature().trim());
     if (!emailReady()) {
       openSheet('E-mail à ' + c.name,
@@ -511,13 +534,14 @@
       (opts.link ? 'Le lien apparaîtra sous forme de bouton' + ((opts.buttons || []).length > 1 ? 's' : '') + ' ' +
         (opts.buttons || [{ label: opts.linkLabel || 'Ouvrir' }]).map((b) => '« ' + esc(b.label) + ' »').join(' et ') + '. ' : '') +
       'Votre signature est ajoutée automatiquement en bas de l\'e-mail.' +
-      ((opts.attachments || []).length ? ' <b>Pièce jointe : ' + esc(opts.attachments.map((a) => a.name).join(', ')) + '</b>' : '') + '</p>' +
+      '<span id="mail-attach">' + attachNote() + '</span></p>' +
       '</div><div class="pay-actions"><button class="btn btn-primary btn-lg" data-m="send">' + icon('mail') + 'Envoyer</button></div>',
       (root) => {
         root.querySelectorAll('[data-tpl]').forEach((b) => b.addEventListener('click', () => {
           const t = tpls[Number(b.dataset.tpl)];
           $('#mail-text', root).value = t.text;
           if (t.subject) $('#mail-subject', root).value = t.subject;
+          current = t; $('#mail-attach', root).innerHTML = attachNote();
           root.querySelectorAll('[data-tpl]').forEach((x) => x.classList.toggle('on', x === b));
         }));
         const btn = $('[data-m=send]', root);
@@ -527,9 +551,16 @@
           btn.disabled = true; btn.textContent = 'Envoi…';
           try {
             const sigText = htmlToText(emailSignatureHtml());
-            const r = await guard(() => callMailScript({ to: c.email, subject, text: text + (sigText ? '\n\n' + sigText : ''), html: emailHtml(text, opts), fromName: company().name, attachments: opts.attachments || [] }));
+            // Brochure introuvable : on n'envoie pas l'e-mail sans elle
+            const attachments = (opts.attachments || []).slice();
+            if (current && current.attach) attachments.push(await guard(async () => {
+              const res = await fetch(current.attach.url);
+              if (!res.ok) throw new Error('Pièce jointe introuvable : ' + current.attach.name);
+              return { name: current.attach.name, type: 'application/pdf', base64: await bytesToBase64(new Uint8Array(await res.arrayBuffer())) };
+            }));
+            const r = await guard(() => callMailScript({ to: c.email, subject, text: text + (sigText ? '\n\n' + sigText : ''), html: emailHtml(text, opts), fromName: company().name, attachments }));
             // Ancien script Google (sans gestion des pièces jointes) : l'e-mail part, mais sans le PDF
-            if ((opts.attachments || []).length && !(r && r.attachments > 0)) setTimeout(() => toast('E-mail envoyé SANS la pièce jointe : mettez à jour le script Google (voir le guide).', true), 2700);
+            if (attachments.length && !(r && r.attachments > 0)) setTimeout(() => toast('E-mail envoyé SANS la pièce jointe : mettez à jour le script Google (voir le guide).', true), 2700);
             if (opts.onSent) opts.onSent();
             await logActivity(c.id, 'email', opts.logText || ('E-mail envoyé : ' + subject));
             closeModal(); toast('E-mail envoyé à ' + c.email); render();
@@ -3704,6 +3735,7 @@
         { label: 'Message libre', subject: company().name, text: 'Bonjour ' + c.name + ',' + emailSignature() },
         { label: 'Demande de coordonnées', subject: 'Votre demande de devis — ' + company().name, text: contactRequestText(), preferred: missing && !el.dataset.appt }
       ];
+      tpls.push(tarifTemplate(c));
       if (appt && appt.status !== 'annule') tpls.push({ label: 'Confirmation de rendez-vous', subject: 'Confirmation de votre rendez-vous — ' + company().name, text: apptConfirmText(appt, c), preferred: !!el.dataset.appt });
       emailSheet(c, { subject: company().name, templates: tpls });
     },
