@@ -1,7 +1,7 @@
 // CRM Alpes Désembouage — interface (routeur, vues, formulaires).
 (function () {
   const S = window.Store;
-  const APP_VERSION = '49 — payé, facture à faire';
+  const APP_VERSION = '50 — payé, facture à faire';
 
   // ================================================================ référentiels
   const STATUS = {
@@ -3546,8 +3546,10 @@
         submitLabel: 'Marquer comme payé',
         onSubmit: async (v) => {
           if (!(v.amount > 0)) throw new Error('Montant invalide.');
-          await S.insert('payments', { client_id: j.c.id, appointment_id: j.appt ? j.appt.id : null, amount: Math.round(v.amount * 100) / 100, method: v.method, status: 'paye',
-            paid_at: new Date(v.date + 'T12:00:00').toISOString(), reference: j.q ? payRef(j.q) : newReference(), description: 'Désembouage — ' + j.c.name, created_by: S.user.id });
+          // La base n'accepte un nouveau paiement qu'« en attente » : on le crée, puis on le valide
+          const p = await S.insert('payments', { client_id: j.c.id, appointment_id: j.appt ? j.appt.id : null, amount: Math.round(v.amount * 100) / 100, method: v.method, status: 'en_attente',
+            reference: j.q ? payRef(j.q) : newReference(), description: 'Désembouage — ' + j.c.name, created_by: S.user.id });
+          await S.update('payments', p.id, { status: 'paye', paid_at: new Date(v.date + 'T12:00:00').toISOString() });
           if (j.appt && j.appt.status !== 'termine' && new Date(j.appt.start_at) < new Date()) await finishAppointment(j.appt);
           await logActivity(j.c.id, 'note', 'Paiement reçu (' + PAY_METHODS[v.method].toLowerCase() + ') : ' + fmtMoney2(v.amount) + ' — facture à faire');
           await setClientStatus(client(j.c.id), 'termine', 'payé, facture à faire');
