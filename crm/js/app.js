@@ -1,7 +1,7 @@
 // CRM Alpes Désembouage — interface (routeur, vues, formulaires).
 (function () {
   const S = window.Store;
-  const APP_VERSION = '47 — fiche tarifs Suisse';
+  const APP_VERSION = '48 — devis joint et SMS de secours';
 
   // ================================================================ référentiels
   const STATUS = {
@@ -506,7 +506,7 @@
     const tpls = opts.templates || [];
     const chosen = tpls.find((t) => t.preferred) || tpls[0];
     let current = chosen; // modèle affiché (il peut avoir sa propre pièce jointe)
-    const attachNote = () => { const names = (opts.attachments || []).concat(current && current.attach ? [current.attach] : []).map((a) => a.name); return names.length ? ' <b>Pièce jointe : ' + esc(names.join(', ')) + '</b>' : ''; };
+    const attachNote = () => { const names = (opts.attachments || []).concat(current && current.attach ? [current.attach] : [], opts.pdf ? [opts.pdf] : []).map((a) => a.name); return names.length ? ' <b>Pièce jointe : ' + esc(names.join(', ')) + '</b>' : ''; };
     const text0 = chosen ? chosen.text : opts.text || ('Bonjour ' + c.name + ',\n\n' + emailSignature().trim());
     if (!emailReady()) {
       openSheet('E-mail à ' + c.name,
@@ -550,12 +550,15 @@
               if (!res.ok) throw new Error('Pièce jointe introuvable : ' + current.attach.name);
               return { name: current.attach.name, type: 'application/pdf', base64: await bytesToBase64(new Uint8Array(await res.arrayBuffer())) };
             }));
+            // PDF fabriqué ou téléchargé au moment de l'envoi (devis)
+            if (opts.pdf) attachments.push(await guard(async () => ({ name: opts.pdf.name, type: 'application/pdf', base64: await bytesToBase64(await opts.pdf.load()) })));
             const r = await guard(() => callMailScript({ to: c.email, subject, text: text + (sigText ? '\n\n' + sigText : ''), html: emailHtml(text, opts), fromName: company().name, attachments }));
             // Ancien script Google (sans gestion des pièces jointes) : l'e-mail part, mais sans le PDF
             if (attachments.length && !(r && r.attachments > 0)) setTimeout(() => toast('E-mail envoyé SANS la pièce jointe : mettez à jour le script Google (voir le guide).', true), 2700);
             if (opts.onSent) opts.onSent();
             await logActivity(c.id, 'email', opts.logText || ('E-mail envoyé : ' + subject));
             closeModal(); toast('E-mail envoyé à ' + c.email); render();
+            if (opts.after) opts.after();
           } catch (e) { btn.disabled = false; btn.innerHTML = icon('mail') + 'Envoyer'; }
         });
       });
@@ -980,6 +983,22 @@
   // ---------------------------------------------------------------- signature électronique
   const signUrl = (q) => location.origin + location.pathname.replace(/index\.html$/, '') + 'signer.html?t=' + q.sign_token;
 
+  // Juste après l'e-mail du devis : un SMS prévient le client et lui redonne le lien, au cas où l'e-mail se perd
+  function quoteSmsBackup(q, c) {
+    if (!c.phone) return;
+    const text = 'Bonjour ' + c.name + ', je viens de vous envoyer votre devis par e-mail. Si vous ne le voyez pas, regardez dans vos indésirables, ou ouvrez-le directement ici : ' + signUrl(q) + ' Sébastien, ' + company().name;
+    openSheet('Prévenir aussi par SMS ?',
+      '<p>E-mail envoyé à <b>' + esc(c.email) + '</b>. Un SMS avec le lien évite que le devis se perde dans les indésirables.</p><p class="sms-text">' + esc(text) + '</p>' +
+      '<div class="pay-actions"><a class="btn btn-primary btn-lg" href="' + esc(smsUrl(c, text)) + '" data-m="sms">' + icon('sms') + 'Ouvrir le SMS</a><button class="btn btn-ghost" data-m="no">Pas cette fois</button></div>',
+      (root) => {
+        $('[data-m=no]', root).addEventListener('click', closeModal);
+        $('[data-m=sms]', root).addEventListener('click', () => {
+          logActivity(c.id, 'sms', 'Lien du devis ' + (q.reference || '') + ' envoyé par SMS').catch(() => {});
+          setTimeout(() => { closeModal(); render(); }, 500);
+        });
+      });
+  }
+
   function signBadge(q) {
     if (q.sign_status === 'signe') return '<span class="badge" style="--c:#1f9d55">Signé</span>';
     if (q.sign_status === 'envoye') return '<span class="badge" style="--c:#7c5cc4">En signature</span>';
@@ -1055,8 +1074,12 @@
         templates: quoteEmailTemplates(q, c),
         link: signUrl(q),
         buttons: [{ url: signUrl(q) + '&voir=1', label: 'Consulter le devis', style: 'ghost' }, { url: signUrl(q) + '#signature', label: 'Signer le devis' }],
-        logText: 'Lien de signature du devis ' + (q.reference || '') + ' envoyé par e-mail'
+        logText: 'Lien de signature du devis ' + (q.reference || '') + ' envoyé par e-mail',
+        // Le devis est vraiment joint : l'e-mail annonce « ci-joint », et un e-mail avec seulement un lien passe pour du spam
+        pdf: { name: quoteFileName(q), load: () => S.getQuotePdf(q.sign_token + '/devis.pdf') },
+        after: () => quoteSmsBackup(q, c)
       }));
+
       on('send', async () => {
         const now = new Date();
         const btn = root.querySelector('[data-q=send]'); btn.disabled = true; btn.textContent = 'Préparation du document…';
