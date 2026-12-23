@@ -75,6 +75,15 @@ form.addEventListener('submit', async (e) => {
   }
 });
 
+// Conversion Google Ads « Clic sur le telephone du site » : une seule fois par page ouverte.
+let phoneClickSent = false;
+document.addEventListener('click', (e) => {
+  const link = e.target.closest ? e.target.closest('a[href^="tel:"]') : null;
+  if (!link || phoneClickSent || typeof gtag !== 'function') return;
+  phoneClickSent = true;
+  gtag('event', 'conversion', { send_to: 'AW-17701413702/PjlnCIeFl9MdEMbG2PhB' });
+});
+
 const cookieBanner = document.getElementById('cookie-banner');
 const cookieAccept = document.getElementById('cookie-accept');
 const cookieDecline = document.getElementById('cookie-decline');
