@@ -1,7 +1,7 @@
 // CRM Alpes Désembouage — interface (routeur, vues, formulaires).
 (function () {
   const S = window.Store;
-  const APP_VERSION = '46 — e-mail tarifs court';
+  const APP_VERSION = '47 — fiche tarifs Suisse';
 
   // ================================================================ référentiels
   const STATUS = {
@@ -465,18 +465,15 @@
       'Je vous remercie par avance et reste à votre disposition pour toute question.\n\nBien cordialement,\n\nSébastien Tilliet\n' + company().name;
   }
 
-  // E-mail « Nos tarifs » : court, le détail est dans la brochure PDF jointe et les coordonnées dans la signature.
-  // La brochure (docs/tarifs-desembouage.pdf) est en euros : pour un client en Suisse, les prix en francs sont écrits dans le message.
-  const TARIF_PDF = { name: 'Tarifs-Alpes-Desembouage.pdf', url: 'docs/tarifs-desembouage.pdf' };
+  // E-mail « Nos tarifs » : court, le détail est dans la brochure PDF jointe (euros ou francs suisses) et les coordonnées dans la signature.
+  const TARIF_PDF = {
+    FR: { name: 'Tarifs-Alpes-Desembouage.pdf', url: 'docs/tarifs-desembouage.pdf' },
+    CH: { name: 'Tarifs-Alpes-Desembouage-Suisse.pdf', url: 'docs/tarifs-desembouage-suisse.pdf' }
+  };
   function tarifTemplate(c) {
-    const swiss = c.country === 'CH', chfText = (n) => Number(n).toLocaleString('fr-FR') + ' CHF';
     return {
-      label: 'Nos tarifs', subject: 'Nos tarifs de désembouage — ' + company().name, attach: swiss ? null : TARIF_PDF,
-      text: 'Bonjour,\n\n' + (swiss
-        ? 'Suite à notre conversation téléphonique, voici nos tarifs, ainsi que nos coordonnées ci-dessous :\n\n' +
-          '- Forfait désembouage, jusqu\'à ' + INCLUDED + ' radiateurs ou boucles de plancher chauffant : ' + chfText(chf().base) + '\n' +
-          '- Radiateur ou boucle supplémentaire : ' + chfText(chf().extra) + '\n\n'
-        : 'Suite à notre conversation téléphonique, vous trouverez en pièce jointe nos tarifs, ainsi que nos coordonnées ci-dessous.\n\n') +
+      label: 'Nos tarifs', subject: 'Nos tarifs de désembouage — ' + company().name, attach: TARIF_PDF[c.country === 'CH' ? 'CH' : 'FR'],
+      text: 'Bonjour,\n\nSuite à notre conversation téléphonique, vous trouverez en pièce jointe nos tarifs, ainsi que nos coordonnées ci-dessous.\n\n' +
         'Je reste à votre disposition pour toute question.\n\nBien cordialement,\n\nSébastien Tilliet'
     };
   }
