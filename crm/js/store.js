@@ -363,6 +363,25 @@
     return this.update('quotes', quote.id, { pdf_path: path, doc_hash, with_cgv: !!cgvPath });
   };
 
+  // Facture partagée par lien (voir supabase/factures-par-lien.sql). Le jeton reste le même si on renvoie la facture.
+  Store.shareInvoice = async function (invoiceId, fileName, base64) {
+    if (this.mode === 'demo') {
+      demoDb.shared = demoDb.shared || [];
+      let d = demoDb.shared.find((x) => x.invoice_id === invoiceId);
+      if (!d) { d = { token: newId(), invoice_id: invoiceId, opened_at: null }; demoDb.shared.push(d); }
+      Object.assign(d, { file_name: fileName, data: base64 }); demoSave();
+      return d.token;
+    }
+    const { data, error } = await this.sb.from('shared_docs').upsert({ invoice_id: invoiceId, file_name: fileName, data: base64 }, { onConflict: 'invoice_id' }).select('token').single();
+    if (error) throw new Error(/shared_docs/.test(error.message) ? 'Envoi par lien pas encore activé : lancez d’abord le SQL « factures-par-lien » dans Supabase.' : error.message);
+    return data.token;
+  };
+  Store.sharedInvoice = async function (invoiceId) {
+    if (this.mode === 'demo') return (demoDb.shared || []).find((x) => x.invoice_id === invoiceId) || null;
+    const { data, error } = await this.sb.from('shared_docs').select('token, created_at, opened_at').eq('invoice_id', invoiceId).maybeSingle();
+    return error ? null : data;
+  };
+
   Store.getQuotePdf = async function (path) {
     if (this.mode === 'demo') {
       const dataUrl = (demoDb.files || {})[path];

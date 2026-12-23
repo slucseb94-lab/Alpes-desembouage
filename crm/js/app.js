@@ -1,7 +1,7 @@
 // CRM Alpes Désembouage — interface (routeur, vues, formulaires).
 (function () {
   const S = window.Store;
-  const APP_VERSION = '50 — payé, facture à faire';
+  const APP_VERSION = '51 — factures par SMS';
 
   // ================================================================ référentiels
   const STATUS = {
@@ -1535,6 +1535,23 @@
     return String(dataUrl).split(',')[1];
   }
 
+  // Facture par SMS : le client reçoit un lien vers une page où il la voit et la télécharge
+  function invoiceSmsSheet(inv, c, url) {
+    const isAvoir = inv.kind === 'avoir';
+    const text = 'Bonjour ' + c.name + ', voici ' + (isAvoir ? 'votre avoir' : 'votre facture') + ' ' + inv.number + ' (' + fmtInv(inv) + (inv.status === 'payee' ? ', réglée' : '') + ') : ' + url + ' Merci pour votre confiance ! Sébastien, ' + company().name;
+    openSheet((isAvoir ? 'Avoir' : 'Facture') + ' par SMS',
+      '<p>Le SMS s\'ouvre dans l\'application Messages, prêt à envoyer à <b>' + esc(c.phone) + '</b>.</p><p class="sms-text">' + esc(text) + '</p>' +
+      '<div class="pay-actions"><a class="btn btn-primary btn-lg" href="' + esc(smsUrl(c, text)) + '" data-m="sms">' + icon('sms') + 'Ouvrir le SMS</a>' +
+      '<button class="btn btn-ghost" data-m="copy">' + icon('copy') + 'Copier le message</button><a class="btn btn-ghost" href="' + esc(url) + '&apercu=1" target="_blank" rel="noopener">Voir la page du client</a></div>',
+      (root) => {
+        const sent = () => {
+          if (inv.client_id) logActivity(inv.client_id, 'sms', invTitle(inv) + ' envoyé' + (isAvoir ? '' : 'e') + ' par SMS').catch(() => {});
+        };
+        $('[data-m=sms]', root).addEventListener('click', () => { sent(); setTimeout(() => { closeModal(); render(); }, 500); });
+        $('[data-m=copy]', root).addEventListener('click', () => navigator.clipboard.writeText(text).then(() => { sent(); toast('Message copié'); }, () => toast('Copie impossible', true)));
+      });
+  }
+
   function invoiceSheet(inv) {
     inv = S.data.invoices.find((x) => x.id === inv.id) || inv;
     const c = client(inv.client_id) || inv.client_snapshot || { name: 'Client' };
@@ -1549,9 +1566,11 @@
     if (inv.status === 'payee') body += '<div class="pay-done">✓ Payée le ' + esc(fmtDate(inv.paid_at)) + (inv.payment_method ? ' · ' + esc(inv.payment_method) : '') + '</div>';
     if (inv.sent_at) body += '<p class="center muted small">Envoyée par e-mail le ' + esc(fmt(inv.sent_at, { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' })) + '</p>';
 
+    if (!draft) body += '<p class="center muted small" id="inv-opened" hidden></p>';
     body += '<div class="pay-actions">' + (draft
       ? '<button class="btn btn-primary" data-i="edit">Ouvrir le brouillon</button>'
       : (c.email ? '<button class="btn btn-primary" data-i="email">' + icon('mail') + 'Envoyer par e-mail</button>' : '') +
+        (c.phone ? '<button class="btn ' + (c.email ? 'btn-ghost' : 'btn-primary') + '" data-i="sms">' + icon('sms') + 'Envoyer par SMS</button>' : '') +
         '<button class="btn btn-ghost" data-i="download">Télécharger le PDF</button>' +
         (inv.status === 'emise' && !isAvoir ? '<button class="btn btn-ghost" data-i="pay">Marquer comme payée</button>' : '')) + '</div>';
     body += '<div class="pay-admin">' + (draft ? '<button class="btn btn-ghost btn-sm" data-i="preview">Aperçu</button><button class="btn btn-danger-ghost btn-sm" data-i="delete">Supprimer le brouillon</button>'
@@ -1563,6 +1582,17 @@
       const on = (k, fn) => root.querySelectorAll('[data-i=' + k + ']').forEach((b) => b.addEventListener('click', fn));
       on('edit', () => { closeModal(); editor = null; location.hash = '#/facture/' + inv.id; });
       on('preview', async () => { const b = await guard(() => invoicePdfBytes(inv)); window.open(URL.createObjectURL(new Blob([b], { type: 'application/pdf' })), '_blank'); });
+      if (!draft) S.sharedInvoice(inv.id).then((d) => {
+        const p = $('#inv-opened', root);
+        if (d && p) { p.hidden = false; p.textContent = d.opened_at ? 'Lien SMS ouvert par le client le ' + fmt(d.opened_at, { day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }) : 'Lien SMS créé, pas encore ouvert par le client'; }
+      }).catch(() => {});
+      on('sms', async (ev) => {
+        const b = ev.currentTarget; b.disabled = true;
+        try {
+          const token = await guard(async () => S.shareInvoice(inv.id, invoiceFileName(inv), await bytesToBase64(await invoicePdf(inv))));
+          invoiceSmsSheet(inv, c, location.origin + location.pathname.replace(/index\.html$/, '') + 'facture.html?f=' + token);
+        } catch (e) { b.disabled = false; }
+      });
       on('download', async () => { const b = await guard(() => invoicePdf(inv)); window.SignedPdf.download(b, invoiceFileName(inv)); });
       on('delete', async (ev) => {
         if (ev.target.dataset.confirm !== '1') { ev.target.dataset.confirm = '1'; ev.target.textContent = 'Confirmer la suppression ?'; return; }
