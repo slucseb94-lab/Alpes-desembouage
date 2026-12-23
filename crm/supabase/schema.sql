@@ -1283,15 +1283,17 @@ update public.clients c set status = 'termine'
 
 -- 1. SÉCURITÉ : un PDF ne peut plus qu'être ouvert avec son lien exact.
 --    Avant, il était possible de LISTER les dossiers des devis envoyés sans être connecté.
+--    L'adresse demandée doit contenir le nom exact du fichier : une demande de liste n'en donne aucun.
+--    (« storage.operation » ne convient pas : testé le 23/12/2026, il bloquait aussi l'ouverture normale.)
 drop policy if exists "devis lecture par lien de signature" on storage.objects;
 create policy "devis lecture par lien de signature" on storage.objects for select to anon, authenticated
   using (bucket_id = 'devis' and public.quote_file_shared(name)
-    and coalesce(current_setting('storage.operation', true), '') like '%object.get_authenticated');
+    and position(name in coalesce(current_setting('request.path', true), '')) > 0);
 
 drop policy if exists "cgv lecture publique" on storage.objects;
 create policy "cgv lecture publique" on storage.objects for select to anon, authenticated
   using (bucket_id = 'devis' and name like 'cgv/%'
-    and coalesce(current_setting('storage.operation', true), '') like '%object.get_authenticated');
+    and position(name in coalesce(current_setting('request.path', true), '')) > 0);
 
 -- 2. Factures partagées : une copie du PDF, accessible uniquement avec son jeton secret (jamais listable).
 create table if not exists public.shared_docs (
