@@ -1,7 +1,7 @@
 // CRM Alpes Désembouage — interface (routeur, vues, formulaires).
 (function () {
   const S = window.Store;
-  const APP_VERSION = '51 — factures par SMS';
+  const APP_VERSION = '52 — bilan des pubs';
 
   // ================================================================ référentiels
   const STATUS = {
@@ -1807,29 +1807,85 @@
       '<td>' + (rev.billed ? esc(fmtMoney2(rev.billed)) : '—') + '</td><td>' + (roi != null && rev.billed ? '<b class="' + (roi >= 1 ? 'ok' : 'warn') + '">× ' + roi.toLocaleString('fr-FR', { maximumFractionDigits: 2 }) + '</b>' : '—') + '</td></tr>';
   }
 
+  // Bilan de toutes les pubs, avec les règles du gérant : tous les clients viennent de Google ou de Facebook.
+  // Internet et Fiche Google → Google ; réseaux sociaux → Facebook ; origine inconnue → partagée moitié-moitié.
+  const AGENCY = 'Honoraires agence';
+  const SOCIAL = ['facebook', 'fb', 'ig', 'instagram'];
+  function adChannel(c) {
+    if (c.acquisition === 'google-ads') return 'google';
+    if (isFacebookAds(c) || c.source === 'Réseaux sociaux' || SOCIAL.includes(c.acquisition)) return 'facebook';
+    return c.source === 'Site internet' || c.source === 'Google / Fiche Google' ? 'google' : 'autre';
+  }
+
+  function adBilan(months) {
+    // Les dépenses d'avant les premières fiches du CRM fausseraient le coût par client.
+    const start = S.data.clients.map((c) => monthKey(c.created_at)).filter(Boolean).sort()[0];
+    const period = months.filter((m) => start && m >= start);
+    if (!period.length) return '';
+    const zero = () => ({ pub: 0, agency: 0, n: 0, won: 0, signed: 0 });
+    const t = { facebook: zero(), google: zero(), autre: zero() };
+    const fbEntered = new Set();
+    (S.data.ad_stats || []).forEach((r) => {
+      const m = monthKey(r.day);
+      if (!period.includes(m) || !t[r.platform]) return;
+      if (r.campaign === AGENCY) t[r.platform].agency += Number(r.cost || 0);
+      else { t[r.platform].pub += Number(r.cost || 0); if (r.platform === 'facebook') fbEntered.add(m); }
+    });
+    S.data.clients.filter((c) => period.includes(monthKey(c.created_at))).forEach((c) => {
+      const x = t[adChannel(c)];
+      const acc = S.data.quotes.filter((q) => q.client_id === c.id && q.status === 'accepte');
+      const billed = S.data.invoices.filter((i) => i.client_id === c.id && i.status !== 'brouillon').reduce((s, i) => s + toEur(i, i.total_ttc), 0);
+      x.n++;
+      if (isClient(c) || acc.length) x.won++;
+      x.signed += Math.max(acc.reduce((s, q) => s + toEur(q, q.amount), 0), billed);
+    });
+    ['n', 'won', 'signed'].forEach((k) => { t.facebook[k] += t.autre[k] / 2; t.google[k] += t.autre[k] / 2; });
+    const all = zero();
+    Object.keys(all).forEach((k) => { all[k] = t.facebook[k] + t.google[k]; });
+
+    const cols = [t.facebook, t.google, all];
+    const nbr = (n) => n.toLocaleString('fr-FR', { maximumFractionDigits: 1 });
+    const per = (a, b) => (b ? fmtMoney(a / b) : '—');
+    const ratio = (x) => (x.pub + x.agency ? (x.signed / (x.pub + x.agency)).toLocaleString('fr-FR', { maximumFractionDigits: 1 }) + ' €' : '—');
+    const line = (label, f) => '<tr><td>' + label + '</td>' + cols.map((x) => '<td>' + esc(f(x)) + '</td>').join('') + '</tr>';
+    const cost = all.pub + all.agency;
+    const missing = period.filter((m) => !fbEntered.has(m));
+
+    return '<div class="kpis">' +
+      kpi('Coût par client', per(cost, all.won), '#/pub', 'Google et Facebook ensemble, agence comprise') +
+      kpi('Clients signés', nbr(all.won), '#/pub', 'sur ' + nbr(all.n) + ' demandes') +
+      kpi('Signé (TTC)', fmtMoney(all.signed), '#/pub', 'devis acceptés ou facturés') +
+      kpi('Signé pour 1 € dépensé', ratio(all), '#/pub', fmtMoney(cost) + ' de pub et d’agence') + '</div>' +
+      '<section class="card" style="margin-bottom:16px"><header class="card-head"><h3>Bilan des pubs depuis ' + esc(monthLabel(period[period.length - 1]).toLowerCase()) + '</h3></header>' +
+      '<div class="table-wrap"><table class="ads" style="min-width:420px"><tr><th></th><th>Facebook</th><th>Google</th><th>Ensemble</th></tr>' +
+      line('Publicité', (x) => fmtMoney(x.pub)) +
+      line('Agence', (x) => (x.agency ? fmtMoney(x.agency) : '—')) +
+      line('Demandes', (x) => nbr(x.n)) +
+      line('Clients signés', (x) => nbr(x.won)) +
+      line('Coût par client, pub seule', (x) => per(x.pub, x.won)) +
+      line('Coût par client, agence comprise', (x) => per(x.pub + x.agency, x.won)) +
+      line('Signé (TTC)', (x) => fmtMoney(x.signed)) +
+      line('Signé pour 1 € dépensé', ratio) + '</table></div>' +
+      '<p class="muted small pad">Internet et Fiche Google comptés pour Google, réseaux sociaux pour Facebook, origine inconnue partagée moitié-moitié. Un client Facebook qui revient par Google est compté Google : le chiffre le plus fiable est « Ensemble ». ' +
+      'Les tableaux du dessous ne comptent que les demandes étiquetées comme venant d’une publicité.' +
+      (missing.length ? ' <b class="warn">Dépense Facebook à saisir : ' + esc(missing.map((m) => monthLabel(m).toLowerCase()).join(', ')) + '.</b>' : '') + '</p></section>';
+  }
+
   function viewAds(params) {
     if (!S.isAdmin()) return pageHead('Publicité') + empty('Réservé au gérant.');
     const nb = [3, 6, 12].includes(Number(params.get('m'))) ? Number(params.get('m')) : 6;
     const months = [];
     for (let i = 0; i < nb; i++) { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - i); months.push(ymd(d).slice(0, 7)); }
     const stats = S.data.ad_stats || [];
-    const spendOf = (p, m) => stats.filter((r) => r.platform === p && monthKey(r.day) === m).reduce((s, r) => s + Number(r.cost || 0), 0);
+    const spendOf = (p, m) => stats.filter((r) => r.platform === p && r.campaign !== AGENCY && monthKey(r.day) === m).reduce((s, r) => s + Number(r.cost || 0), 0);
     const clicksOf = (p, m) => stats.filter((r) => r.platform === p && monthKey(r.day) === m).reduce((s, r) => s + Number(r.clicks || 0), 0);
     const lastSync = stats.filter((r) => r.platform === 'google').map((r) => r.updated_at).sort().pop();
 
     let html = pageHead('Publicité', 'Ce que rapportent vos publicités Google et Facebook');
     html += '<div class="chips" style="margin-bottom:12px">' + [3, 6, 12].map((m) => '<a class="chip' + (m === nb ? ' on' : '') + '" href="#/pub?m=' + m + '">' + m + ' mois</a>').join('') + '</div>';
 
-    // Synthèse de la période
     const inPeriod = (c) => months.includes(monthKey(c.created_at));
-    const gClients = S.data.clients.filter((c) => inPeriod(c) && isGoogleAds(c)), fClients = S.data.clients.filter((c) => inPeriod(c) && isFacebookAds(c));
-    const gSpend = months.reduce((s, m) => s + spendOf('google', m), 0), fSpend = months.reduce((s, m) => s + spendOf('facebook', m), 0);
-    const gRev = revenueFor(gClients.map((c) => c.id)), fRev = revenueFor(fClients.map((c) => c.id));
-    html += '<div class="kpis">' +
-      kpi('Dépense pub', fmtMoney(gSpend + fSpend), '#/pub', 'Google ' + fmtMoney(gSpend) + ' · Facebook ' + fmtMoney(fSpend)) +
-      kpi('Prospects pub', gClients.length + fClients.length, '#/pub', 'Google ' + gClients.length + ' · Facebook ' + fClients.length) +
-      kpi('Coût par prospect', gClients.length + fClients.length ? fmtMoney((gSpend + fSpend) / (gClients.length + fClients.length)) : '—', '#/pub', 'toutes pubs confondues') +
-      kpi('Facturé (prospects pub)', fmtMoney(gRev.billed + fRev.billed), '#/pub', (gSpend + fSpend) ? 'soit × ' + ((gRev.billed + fRev.billed) / (gSpend + fSpend)).toLocaleString('fr-FR', { maximumFractionDigits: 2 }) + ' la dépense' : '') + '</div>';
+    html += adBilan(months);
 
     const head = '<tr><th>Mois</th><th>Dépense</th><th>Clics</th><th>Prospects</th><th>Coût / prospect</th><th>Clients</th><th>Coût / client</th><th>Facturé</th><th>Rentabilité</th></tr>';
     const table = (platform, isOf, title, note) => {
@@ -3605,9 +3661,14 @@
       const d = new Date(); d.setDate(1);
       openForm({
         title: 'Dépense Facebook / Instagram',
-        fields: [{ name: 'month', label: 'Mois', type: 'month', required: true, half: true }, { name: 'cost', label: 'Montant dépensé (€)', type: 'number', step: '0.01', required: true, half: true, inputmode: 'decimal' }],
+        fields: [{ name: 'month', label: 'Mois', type: 'month', required: true, half: true }, { name: 'cost', label: 'Montant dépensé (€)', type: 'number', step: '0.01', required: true, half: true, inputmode: 'decimal' },
+          { name: 'fee', label: 'Honoraires de l’agence ce mois (€, facultatif)', type: 'number', step: '0.01', inputmode: 'decimal' }],
         values: { month: ymd(d).slice(0, 7) },
-        onSubmit: async (v) => { await S.saveAdSpend('facebook', v.month + '-01', v.cost); toast('Dépense enregistrée'); }
+        onSubmit: async (v) => {
+          await S.saveAdSpend('facebook', v.month + '-01', v.cost);
+          if (v.fee != null) await S.saveAdSpend('facebook', v.month + '-01', v.fee, AGENCY);
+          toast('Dépense enregistrée');
+        }
       });
     },
     'qmail-reset': async () => { await guard(() => S.saveSetting('quote_email_templates', {})); toast('Textes par défaut rétablis'); render(); },
