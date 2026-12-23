@@ -1,7 +1,7 @@
 // CRM Alpes Désembouage — interface (routeur, vues, formulaires).
 (function () {
   const S = window.Store;
-  const APP_VERSION = '48 — devis joint et SMS de secours';
+  const APP_VERSION = '49 — payé, facture à faire';
 
   // ================================================================ référentiels
   const STATUS = {
@@ -1618,7 +1618,7 @@
   function synthData() {
     const nowKey = ymd(new Date()).slice(0, 7);
     const invs = S.data.invoices.filter((i) => i.status !== 'brouillon' && i.status !== 'annulee');
-    const todo = jobsList().filter((j) => ['a_planifier', 'planifie', 'a_facturer'].includes(j.stage));
+    const todo = jobsList().filter((j) => ['a_planifier', 'planifie', 'a_facturer', 'paye_a_facturer'].includes(j.stage));
     const jobMonth = (j) => (j.appt ? monthKey(j.appt.start_at) : '');
     const signed = new Set(todo.map((j) => j.c.id));
     const rdvs = [];
@@ -1642,7 +1642,10 @@
       if (i.status === 'emise' && i.kind === 'facture') r.due += toEur(i, i.total_ttc);
       if (i.status === 'payee') row(monthKey(i.paid_at || i.issue_date)).paid += toEur(i, i.total_ttc);
     });
-    todo.forEach((j) => { const r = row(jobMonth(j) || 'np'); r.todo += j.amount; r.nbTodo++; });
+    todo.forEach((j) => {
+      const r = row(jobMonth(j) || 'np'); r.todo += j.amount; r.nbTodo++;
+      if (j.stage === 'paye_a_facturer') row(monthKey(payDate(j))).paid += j.received; // déjà encaissé, facture à faire
+    });
     rdvs.forEach((x) => { const r = row(monthKey(x.appt.start_at)); r.rdv += x.amount; r.nbRdv++; });
     return { nowKey, invs, todo, jobMonth, rdvs, pending, m, row };
   }
@@ -1680,7 +1683,7 @@
         i.status === 'payee' ? 'Payée' : 'À payer', i.paid_at || '', PAY_METHODS[i.payment_method] || i.payment_method || '', docCur(i) === 'CHF' ? Number(i.total_ttc) : '', docCur(i) === 'CHF' ? String(chfLine(i).fx).replace('.', ',') : '']);
     });
     d.todo.forEach((j) => lines.push(['À facturer (devis signé)', (j.q && j.q.reference) || '', j.appt ? j.appt.start_at.slice(0, 10) : '', j.c.name || '', j.c.city || '', (j.q && j.q.title) || '',
-      j.q && j.q.total_ht != null ? toEur(j.q, j.q.total_ht) : '', j.q && j.q.total_tva != null ? toEur(j.q, j.q.total_tva) : '', j.amount, j.appt ? 'RDV prévu' : 'À planifier', '', '']));
+      j.q && j.q.total_ht != null ? toEur(j.q, j.q.total_ht) : '', j.q && j.q.total_tva != null ? toEur(j.q, j.q.total_tva) : '', j.amount, j.stage === 'paye_a_facturer' ? 'Payé, facture à faire' : j.appt ? 'RDV prévu' : 'À planifier', payDate(j).slice(0, 10), j.pays.length ? PAY_METHODS[j.pays[0].method] : '']));
     d.rdvs.forEach((x) => lines.push(['RDV pris · devis à signer', (x.q && x.q.reference) || '', x.appt.start_at.slice(0, 10), x.c.name || '', x.c.city || '', (x.q && x.q.title) || '',
       x.q && x.q.total_ht != null ? toEur(x.q, x.q.total_ht) : '', x.q && x.q.total_tva != null ? toEur(x.q, x.q.total_tva) : '', x.amount, x.q ? 'Devis envoyé' : 'Pas de devis', '', '']));
     downloadCsv('factures-detail-' + year + '.csv', ['Type', 'Numéro', 'Date', 'Client', 'Ville', 'Objet', 'HT', 'TVA', 'TTC', 'État', 'Payée le', 'Mode de paiement', 'Montant en CHF', 'Cours (1 CHF en €)'], lines);
@@ -1706,7 +1709,7 @@
     html += '<div class="chips" style="margin-bottom:12px">' + years.map((y) => '<a class="chip' + (y === year ? ' on' : '') + '" href="#/synthese?y=' + y + '">' + y + '</a>').join('') + '</div>';
     html += '<div class="kpis">' +
       kpi('Facturé en ' + year, fmtMoney(sum('ttc')), '#/synthese?y=' + year, fmtMoney(sum('ht')) + ' HT · avoirs déduits') +
-      kpi('Encaissé en ' + year, fmtMoney(sum('paid')), '#/synthese?y=' + year, 'factures payées') +
+      kpi('Encaissé en ' + year, fmtMoney(sum('paid')), '#/synthese?y=' + year, 'factures payées et règlements reçus') +
       kpi('Reste à encaisser', fmtMoney(allDue), '#/factures?s=impayees', 'factures émises non payées') +
       kpi('À facturer', fmtMoney(allTodo), '#/chantiers', d.todo.length + ' devis signé(s) pas encore facturé(s)') +
       kpi('RDV pris · devis à signer', fmtMoney(allRdv), '#/agenda', d.rdvs.length + ' rendez-vous, devis pas encore signé') + '</div>';
@@ -1732,7 +1735,7 @@
     rows += '<tr class="syn-total"><td>Total ' + year + '</td><td><b>' + esc(fmtMoney2(sum('ttc'))) + '</b></td><td>' + esc(fmtMoney2(sum('ht'))) + '</td><td>' + esc(fmtMoney2(sum('paid'))) + '</td>' +
       '<td>' + esc(fmtMoney2(sum('due'))) + '</td><td>' + esc(fmtMoney2(sum('todo'))) + '</td><td>' + esc(fmtMoney2(sum('rdv'))) + '</td><td><b>' + esc(fmtMoney2(sum('ttc') + sum('todo'))) + '</b></td><td></td></tr>';
     html += '<section class="card flush"><div class="table-wrap"><table class="ads syn"><tr><th>Mois</th><th>Facturé TTC</th><th>dont HT</th><th>Encaissé</th><th>Reste à encaisser</th><th>À facturer</th><th>RDV pris · devis à signer</th><th>Total du mois</th><th></th></tr>' + rows + '</table></div>' +
-      '<p class="muted small pad"><span class="syn-key"></span> facturé · <span class="syn-key todo"></span> à facturer · <span class="syn-key rdv"></span> RDV pris, devis à signer. « Facturé » : factures émises dans le mois (avoirs déduits). « Encaissé » : factures payées dans le mois. « Reste à encaisser » : factures du mois pas encore payées. « À facturer » : devis signés pas encore facturés, placés au mois du rendez-vous. « RDV pris · devis à signer » : rendez-vous fixé mais devis pas encore signé (montant du devis envoyé) — pas compté dans « Total du mois » tant qu’il n’est pas signé. Touchez un mois pour voir le détail.</p></section>';
+      '<p class="muted small pad"><span class="syn-key"></span> facturé · <span class="syn-key todo"></span> à facturer · <span class="syn-key rdv"></span> RDV pris, devis à signer. « Facturé » : factures émises dans le mois (avoirs déduits). « Encaissé » : factures payées dans le mois, et règlements reçus dont la facture reste à faire. « Reste à encaisser » : factures du mois pas encore payées. « À facturer » : devis signés pas encore facturés, placés au mois du rendez-vous. « RDV pris · devis à signer » : rendez-vous fixé mais devis pas encore signé (montant du devis envoyé) — pas compté dans « Total du mois » tant qu’il n’est pas signé. Touchez un mois pour voir le détail.</p></section>';
 
     if (sel && (m[sel] || sel === nowKey)) {
       const mi = d.invs.filter((i) => monthKey(i.issue_date || i.created_at) === sel).sort((a, b) => String(a.number || '').localeCompare(String(b.number || '')));
@@ -1834,8 +1837,12 @@
     planifie: { label: 'RDV prévu', color: '#1c74c4' },
     a_facturer: { label: 'Fait — à facturer', color: '#e0691f' },
     a_payer: { label: 'Facturé — à payer', color: '#b3261e' },
+    paye_a_facturer: { label: 'Payé — facture à faire', color: '#a16207' },
     paye: { label: 'Payé ✓', color: '#1f9d55' }
   };
+
+  const payRef = (q) => 'DEVIS ' + (q.reference || q.id);
+  const payDate = (j) => j.pays.map((p) => p.paid_at || p.created_at).sort().pop() || '';
 
   // Un chantier = un devis accepté (ou une facture émise sans devis), avec son rendez-vous, sa facture et son paiement
   function jobsList() {
@@ -1858,9 +1865,24 @@
       const appt = S.data.appointments.filter((a) => a.client_id === i.client_id && a.status === 'termine').sort((a, b) => b.start_at.localeCompare(a.start_at))[0] || null;
       jobs.push({ key: 'i' + i.id, q: null, c, appt, inv: i, amount: toEur(i, i.total_ttc) });
     });
+    // Intervention faite sans devis signé ni facture : elle compte aussi comme un chantier (avec le devis envoyé, s'il y en a un)
+    const known = new Set(jobs.map((j) => j.c.id));
+    S.data.appointments.filter((a) => a.status === 'termine' && a.type !== 'sav' && a.client_id && !known.has(a.client_id))
+      .sort((a, b) => b.start_at.localeCompare(a.start_at)).forEach((a) => {
+        const c = client(a.client_id);
+        if (!c || known.has(c.id)) return;
+        known.add(c.id);
+        const q = S.data.quotes.filter((x) => x.client_id === c.id && x.status === 'envoye').sort((x, y) => String(y.created_at).localeCompare(String(x.created_at)))[0] || null;
+        jobs.push({ key: 'a' + a.id, q, c, appt: a, inv: null, amount: q ? toEur(q, q.amount) : Number(a.amount_due) || 0 });
+      });
     jobs.forEach((j) => {
-      const paidByPayment = j.appt && S.data.payments.some((p) => p.appointment_id === j.appt.id && p.status === 'paye');
-      j.stage = (j.inv && j.inv.status === 'payee') || (!j.inv && paidByPayment) ? 'paye'
+      const issued = j.inv && j.inv.status !== 'brouillon';
+      // Règlements reçus avant la facture : liés au rendez-vous, ou au devis par leur référence
+      j.pays = issued ? [] : S.data.payments.filter((p) => p.status === 'paye' && p.client_id === j.c.id &&
+        ((j.appt && p.appointment_id === j.appt.id) || (j.q && p.reference === payRef(j.q))));
+      j.received = j.pays.reduce((s, p) => s + Number(p.amount), 0);
+      if (!j.amount) j.amount = j.received;
+      j.stage = j.inv && j.inv.status === 'payee' ? 'paye' : j.pays.length ? 'paye_a_facturer'
         : j.inv && j.inv.status !== 'brouillon' ? 'a_payer'
         : j.appt && j.appt.status === 'termine' ? 'a_facturer'
         : j.appt ? 'planifie' : 'a_planifier';
@@ -1877,19 +1899,23 @@
       planifie: '<button class="btn btn-primary btn-sm" data-action="job-done" data-appt="' + (j.appt && j.appt.id) + '">' + icon('check') + 'Intervention faite</button>',
       a_facturer: '<button class="btn btn-primary btn-sm" data-action="job-invoice" data-client="' + j.c.id + '"' + (j.q ? ' data-quote="' + j.q.id + '"' : '') + '>' + icon('doc') + 'Créer la facture</button>',
       a_payer: '<button class="btn btn-primary btn-sm" data-action="job-paid" data-invoice="' + (j.inv && j.inv.id) + '">' + icon('check') + 'Marquer payé</button>',
+      paye_a_facturer: '<button class="btn btn-primary btn-sm" data-action="job-invoice" data-job="' + j.key + '" data-client="' + j.c.id + '"' + (j.q ? ' data-quote="' + j.q.id + '"' : '') + '>' + icon('doc') + 'Faire la facture</button>',
       paye: ''
     }[j.stage];
-    const unpaidNoInvoice = !j.inv && j.stage !== 'paye' && j.stage !== 'a_planifier';
+
+    const isPaid = j.stage === 'paye' || j.stage === 'paye_a_facturer';
+    const unpaidNoInvoice = !j.inv && !isPaid && j.stage !== 'a_planifier';
     return '<div class="job" style="--c:' + st.color + '">' +
       '<div class="job-main"><a class="job-title" href="#/clients/' + j.c.id + '">' + esc(j.c.name) + '</a>' +
-      '<div class="job-sub">' + esc((j.q && (j.q.title || 'Devis ' + (j.q.reference || ''))) || (j.inv && j.inv.title) || '') + ' · <b>' + esc(j.q ? fmtCur(j.q.amount, docCur(j.q)) : fmtInv(j.inv)) + '</b></div></div>' +
+      '<div class="job-sub">' + esc((j.q && (j.q.title || 'Devis ' + (j.q.reference || ''))) || (j.inv && j.inv.title) || 'Désembouage') + ' · <b>' + esc(j.q ? fmtCur(j.q.amount, docCur(j.q)) : j.inv ? fmtInv(j.inv) : j.amount ? fmtMoney2(j.amount) : 'montant à préciser') + '</b></div></div>' +
       '<div class="job-steps">' +
       '<span class="job-step' + (j.appt ? ' on' : '') + '"><small>RDV</small>' + esc(rdv) + '</span>' +
       '<span class="job-step' + (j.appt && j.appt.status === 'termine' ? ' on' : '') + '"><small>Intervention</small>' + (j.appt && j.appt.status === 'termine' ? 'Faite' : 'À faire') + '</span>' +
       '<span class="job-step' + (j.inv ? ' on' : '') + '"><small>Facture</small>' + (j.inv ? (j.inv.number ? esc(j.inv.number) : 'Brouillon') : '—') + '</span>' +
-      '<span class="job-step' + (j.stage === 'paye' ? ' on' : '') + '"><small>Paiement</small>' + (j.stage === 'paye' ? 'Payé' : 'À payer') + '</span></div>' +
+      '<span class="job-step' + (isPaid ? ' on' : '') + '"><small>Paiement</small>' + (j.pays.length ? esc(fmtMoney2(j.received) + ' · ' + PAY_METHODS[j.pays[0].method].toLowerCase()) : isPaid ? 'Payé' : 'À payer') + '</span></div>' +
       '<div class="job-end"><span class="badge" style="--c:' + st.color + '">' + esc(st.label) + '</span>' + actions +
-      (unpaidNoInvoice ? '<button class="link small" data-action="job-paid-noinv" data-client="' + j.c.id + '"' + (j.q ? ' data-quote="' + j.q.id + '"' : '') + '>Déjà payé ?</button>' : '') +
+      (unpaidNoInvoice ? '<button class="link small" data-action="job-paid-noinv" data-job="' + j.key + '">Payé, facture plus tard</button>' : '') +
+      (j.stage === 'paye_a_facturer' ? '<button class="link small" data-action="job-unpay" data-job="' + j.key + '">Annuler le paiement</button>' : '') +
       (j.inv ? '<button class="link small" data-action="open-invoice" data-id="' + j.inv.id + '">Voir la facture</button>' : '') + '</div></div>';
   }
 
@@ -1898,12 +1924,13 @@
     const f = params.get('s') || 'en_cours';
     const all = jobsList();
     const recentPaid = (j) => j.stage === 'paye' && daysSince(j.date || new Date().toISOString()) <= 31;
-    const list = all.filter((j) => (f === 'en_cours' ? j.stage !== 'paye' || recentPaid(j) : f === 'tous' ? true : j.stage === f))
+    const list = all.filter((j) => (f === 'en_cours' ? (j.stage !== 'paye' && j.stage !== 'paye_a_facturer') || recentPaid(j) : f === 'tous' ? true : j.stage === f))
       .sort((a, b) => Object.keys(JOB_STAGES).indexOf(a.stage) - Object.keys(JOB_STAGES).indexOf(b.stage) || String(a.date).localeCompare(String(b.date)));
     const sum = (st) => all.filter((j) => j.stage === st).reduce((s, j) => s + j.amount, 0);
     const count = (st) => all.filter((j) => j.stage === st).length;
     const month = ymd(new Date()).slice(0, 7);
-    const paidMonth = all.filter((j) => j.stage === 'paye' && ((j.inv && String(j.inv.paid_at || '').startsWith(month)) || (!j.inv && String(j.date).startsWith(month)))).reduce((s, j) => s + j.amount, 0);
+    const paidMonth = all.filter((j) => j.stage === 'paye' && ((j.inv && String(j.inv.paid_at || '').startsWith(month)) || (!j.inv && String(j.date).startsWith(month)))).reduce((s, j) => s + j.amount, 0) +
+      all.filter((j) => j.stage === 'paye_a_facturer' && payDate(j).startsWith(month)).reduce((s, j) => s + j.received, 0);
 
     let html = pageHead('Chantiers', 'Du devis signé au paiement');
     html += '<div class="kpis">' +
@@ -1913,6 +1940,15 @@
       kpi('Payé ce mois', fmtMoney(paidMonth), '#/chantiers?s=paye') + '</div>';
     html += '<div class="chips" style="margin-bottom:12px">' + [['en_cours', 'En cours'], ...Object.entries(JOB_STAGES).map(([k, v]) => [k, v.label]), ['tous', 'Tous']]
       .map(([k, l]) => '<a class="chip' + (f === k ? ' on' : '') + '" href="#/chantiers?s=' + k + '">' + esc(l) + (JOB_STAGES[k] ? ' <b>' + count(k) + '</b>' : '') + '</a>').join('') + '</div>';
+    // Chantiers encaissés dont la facture reste à faire : total et détail par mois
+    const toBill = all.filter((j) => j.stage === 'paye_a_facturer').sort((a, b) => payDate(a).localeCompare(payDate(b)));
+    if (toBill.length && (f === 'en_cours' || f === 'paye_a_facturer')) {
+      const byMonth = {};
+      toBill.forEach((j) => { const k = monthKey(payDate(j)), r = byMonth[k] = byMonth[k] || { n: 0, eur: 0 }; r.n++; r.eur += j.received; });
+      html += '<section class="card" style="margin-bottom:14px"><header class="card-head"><h3>Payé — facture à faire</h3><button class="btn btn-primary btn-sm" data-action="job-invoice" data-job="' + toBill[0].key + '">Faire ' + (toBill.length > 1 ? 'les factures' : 'la facture') + '</button></header>' +
+        '<div class="infos">' + Object.entries(byMonth).map(([k, r]) => '<div class="info"><span>' + esc(monthLabel(k)) + '</span><b>' + r.n + ' chantier' + (r.n > 1 ? 's' : '') + ' · ' + esc(fmtMoney2(r.eur)) + '</b></div>').join('') +
+        '<div class="info"><span>Total</span><b>' + toBill.length + ' chantier' + (toBill.length > 1 ? 's' : '') + ' · ' + esc(fmtMoney2(toBill.reduce((s, j) => s + j.received, 0))) + '</b></div></div></section>';
+    }
     html += '<section class="card flush"><div class="jobs">' + (list.length ? list.map(jobRow).join('') : empty('Aucun chantier dans cette catégorie. Les devis acceptés ou signés apparaissent ici automatiquement.')) + '</div></section>';
     return html;
   }
@@ -3455,7 +3491,29 @@
       await guard(() => finishAppointment(a));
       toast('Intervention marquée comme faite'); render();
     },
-    'job-invoice': (el) => { editor = null; location.hash = '#/facture/nouvelle?client=' + el.dataset.client + (el.dataset.quote ? '&quote=' + el.dataset.quote : ''); },
+    'job-invoice': (el) => {
+      const j = el.dataset.job ? jobsList().find((x) => x.key === el.dataset.job) : null;
+      editor = null;
+      if (!j) { location.hash = '#/facture/nouvelle?client=' + el.dataset.client + (el.dataset.quote ? '&quote=' + el.dataset.quote : ''); return; }
+      if (j.inv) { location.hash = '#/facture/' + j.inv.id; return; } // brouillon déjà commencé
+      location.hash = '#/facture/nouvelle?client=' + j.c.id + (j.q ? '&quote=' + j.q.id : '') + '&mode=' + encodeURIComponent(PAY_METHODS[j.pays[0].method]) + '&date=' + ymd(new Date(payDate(j)));
+      setTimeout(() => {
+        const total = editor ? toEur(editor.q, QuotePdf.computeTotals(editor.q.lines, vatFor(editorCur())).ttc) : j.received;
+        toast(Math.abs(j.received - total) > 0.01 ? 'Attention : vous avez reçu ' + fmtMoney2(j.received) + '. Ajustez le prix de la facture si besoin.' : 'Vérifiez la facture puis cliquez sur « Émettre la facture »', Math.abs(j.received - total) > 0.01);
+      }, 500);
+    },
+    'job-unpay': async (el) => {
+      if (el.dataset.confirm !== '1') { el.dataset.confirm = '1'; el.textContent = 'Confirmer : annuler ce paiement ?'; return; }
+      const j = jobsList().find((x) => x.key === el.dataset.job);
+      if (!j) return;
+      await guard(async () => {
+        for (const p of j.pays) await S.update('payments', p.id, { status: 'annule' });
+        await logActivity(j.c.id, 'note', 'Paiement annulé (saisie par erreur) : ' + fmtMoney2(j.received));
+        if (isDone(client(j.c.id))) await setClientStatus(client(j.c.id), 'client', 'paiement annulé');
+      });
+      toast('Paiement annulé'); render();
+    },
+
     'job-paid': (el) => {
       const inv = S.data.invoices.find((x) => x.id === el.dataset.invoice);
       if (!inv) return;
@@ -3473,18 +3531,30 @@
       });
     },
     // Payé avant d'avoir fait la facture : on prépare directement la facture « acquittée »
-    'job-paid-noinv': (el) => openForm({
-      title: 'Règlement reçu',
-      fields: [{ name: 'mode', label: 'Moyen de paiement', type: 'select', options: PAY_MODES, half: true }, { name: 'date', label: 'Date du règlement', type: 'date', required: true, half: true }],
-      values: { mode: 'Virement', date: ymd(new Date()) },
-      submitLabel: 'Préparer la facture acquittée',
-      onSubmit: async (v) => v,
-      after: (v) => {
-        editor = null;
-        location.hash = '#/facture/nouvelle?client=' + el.dataset.client + (el.dataset.quote ? '&quote=' + el.dataset.quote : '') + '&mode=' + encodeURIComponent(v.mode) + '&date=' + v.date;
-        setTimeout(() => toast('Vérifiez la facture puis cliquez sur « Émettre la facture »'), 400);
-      }
-    }),
+    // Règlement reçu avant la facture : le chantier est terminé et compté, la facture reste à faire
+    'job-paid-noinv': (el) => {
+      const j = jobsList().find((x) => x.key === el.dataset.job);
+      if (!j) return;
+      openForm({
+        title: 'Payé, facture plus tard — ' + j.c.name,
+        fields: [
+          { name: 'amount', label: 'Montant reçu (€)', type: 'number', step: '0.01', required: true, inputmode: 'decimal', half: true },
+          { name: 'method', label: 'Moyen de paiement', type: 'select', options: PAY_METHODS, half: true },
+          { name: 'date', label: 'Date du règlement', type: 'date', required: true, half: true }
+        ],
+        values: { amount: j.amount || null, method: 'especes', date: ymd(new Date()) },
+        submitLabel: 'Marquer comme payé',
+        onSubmit: async (v) => {
+          if (!(v.amount > 0)) throw new Error('Montant invalide.');
+          await S.insert('payments', { client_id: j.c.id, appointment_id: j.appt ? j.appt.id : null, amount: Math.round(v.amount * 100) / 100, method: v.method, status: 'paye',
+            paid_at: new Date(v.date + 'T12:00:00').toISOString(), reference: j.q ? payRef(j.q) : newReference(), description: 'Désembouage — ' + j.c.name, created_by: S.user.id });
+          if (j.appt && j.appt.status !== 'termine' && new Date(j.appt.start_at) < new Date()) await finishAppointment(j.appt);
+          await logActivity(j.c.id, 'note', 'Paiement reçu (' + PAY_METHODS[v.method].toLowerCase() + ') : ' + fmtMoney2(v.amount) + ' — facture à faire');
+          await setClientStatus(client(j.c.id), 'termine', 'payé, facture à faire');
+          toast('Chantier payé : la facture reste à faire');
+        }
+      });
+    },
     'backup-key': async (el) => {
       if (el.dataset.confirm !== '1') { el.dataset.confirm = '1'; el.textContent = 'Confirmer : nouvelle clé (l’ancienne ne marchera plus) ?'; return; }
       const secret = Array.from(crypto.getRandomValues(new Uint8Array(32))).map((b) => b.toString(16).padStart(2, '0')).join('');
