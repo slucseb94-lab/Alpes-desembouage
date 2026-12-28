@@ -242,13 +242,6 @@
     if (isInv) {
       if (y < 90) continuedHeader();
       txt('Merci pour votre confiance.', M, y - 14, { font: bold, size: 11, color: navy });
-    } else if (opts && opts.info) {
-      // Envoyé pour donner une idée du prix : pas de cadre « bon pour accord »
-      if (y - 60 < 66) continuedHeader();
-      y -= 12;
-      box(M, y, R - M, 46, light);
-      txt('Devis transmis pour information, à ne pas signer.', M + pad, y - 19, { font: bold, size: 11, color: navy });
-      txt('Le devis définitif vous sera envoyé ensuite, à signer en ligne.', M + pad, y - 34, { size: 9.5, color: gray });
     } else {
     if (y - 104 < 66) continuedHeader();
     y -= 12;
@@ -261,8 +254,11 @@
     label('Le client — bon pour accord', cx, y - 18, orange);
     txt('« Devis reçu avant l\'exécution des travaux.', cx, y - 34, { size: 9.5, color: gray });
     txt('Bon pour travaux. »', cx, y - 47, { size: 9.5, color: gray });
-    txt('Signature électronique : voir le certificat', cx, y - 68, { size: 8.5, color: soft });
-    txt('joint en fin de document une fois signé.', cx, y - 79, { size: 8.5, color: soft });
+    if (opts && opts.paper) txt('Date et signature :', cx, y - 66, { size: 9.5, color: gray });
+    else {
+      txt('Signature électronique : voir le certificat', cx, y - 68, { size: 8.5, color: soft });
+      txt('joint en fin de document une fois signé.', cx, y - 79, { size: 8.5, color: soft });
+    }
     }
 
     // ---------------------------------------------------------------- pied de page (toutes les pages)
