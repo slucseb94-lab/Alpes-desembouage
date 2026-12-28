@@ -1,7 +1,7 @@
 // CRM Alpes Désembouage — interface (routeur, vues, formulaires).
 (function () {
   const S = window.Store;
-  const APP_VERSION = '52 — bilan des pubs';
+  const APP_VERSION = '53 — devis pour information';
 
   // ================================================================ référentiels
   const STATUS = {
@@ -999,9 +999,52 @@
       });
   }
 
+  // ---------------------------------------------------------------- devis envoyé pour information (prix pas encore définitif, rien à signer)
+  const infoText = (q) => 'Devis ' + (q.reference || '') + ' envoyé pour information (sans signature)';
+  const infoSent = (q) => S.data.activities.filter((a) => a.client_id === q.client_id && a.content === infoText(q)).map((a) => a.created_at).sort().pop() || null;
+  async function markInfoSent(q) {
+    await S.update('quotes', q.id, { status: 'envoye', sent_date: q.sent_date || ymd(new Date()) });
+    const cl = client(q.client_id);
+    if (cl && ['nouveau', 'contacte'].includes(cl.status)) await setClientStatus(cl, 'devis');
+  }
+  function quoteInfoSheet(q, c) {
+    const name = quoteFileName(q);
+    // PDF sans cadre de signature (pour un devis importé, le PDF d'origine)
+    const load = async () => (Array.isArray(q.lines) ? QuotePdf.build(q, c, docCompany(q, company()), { info: true }) : S.getQuotePdf(q.pdf_path));
+    const text = 'Bonjour,\n\nVous trouverez ci-joint votre devis à titre d\'information, d\'un montant de ' + fmtQuote(q) + '.\n\n' +
+      'Il vous donne une idée du prix : il n\'y a rien à signer pour l\'instant. Je vous enverrai ensuite le devis définitif, à signer en ligne.\n\n' +
+      'Je reste à votre disposition pour toute question.\n\nBien cordialement,\n\nSébastien Tilliet';
+    openSheet('Devis pour information', '<p class="center">Le client reçoit le devis <b>en PDF, sans lien ni signature</b>. Il porte la mention « pour information ».</p>' +
+      '<div class="pay-actions">' + (c.email ? '<button class="btn btn-primary btn-lg" data-m="mail">' + icon('mail') + 'Par e-mail</button>' : '') +
+      '<button class="btn btn-ghost btn-lg" data-m="share" disabled>' + icon('sms') + 'Par SMS ou WhatsApp</button>' +
+      '<button class="btn btn-ghost" data-m="dl" disabled>Télécharger le PDF</button></div>' +
+      '<p class="muted small center">SMS ou WhatsApp : choisissez Messages ou WhatsApp, le PDF est joint. À faire depuis votre téléphone.</p>', (root) => {
+      const share = $('[data-m=share]', root), dl = $('[data-m=dl]', root), mail = $('[data-m=mail]', root);
+      if (mail) mail.addEventListener('click', () => emailSheet(c, {
+        subject: 'Votre devis ' + (q.reference || '') + ' (pour information) — ' + company().name, text, logText: infoText(q),
+        pdf: { name, load }, onSent: () => markInfoSent(q).then(render, () => {})
+      }));
+      // Le PDF est préparé d'avance : le partage du téléphone doit s'ouvrir dès l'appui
+      guard(load).then((bytes) => {
+        const file = new File([bytes], name, { type: 'application/pdf' });
+        dl.disabled = false;
+        dl.addEventListener('click', () => window.SignedPdf.download(bytes, name));
+        if (!(navigator.canShare && navigator.canShare({ files: [file] }))) { share.textContent = 'Partage possible depuis le téléphone'; return; }
+        share.disabled = false;
+        share.addEventListener('click', async () => {
+          try { await navigator.share({ files: [file], text: 'Bonjour ' + c.name + ', voici votre devis pour information (' + fmtQuote(q) + '). Rien à signer pour l\'instant. Sébastien, ' + company().name }); }
+          catch (e) { if (e.name !== 'AbortError') toast('Partage impossible : utilisez « Télécharger le PDF »', true); return; }
+          await guard(async () => { await logActivity(c.id, 'sms', infoText(q)); await markInfoSent(q); });
+          closeModal(); toast('Devis envoyé pour information'); render();
+        });
+      }).catch(() => {});
+    });
+  }
+
   function signBadge(q) {
     if (q.sign_status === 'signe') return '<span class="badge" style="--c:#1f9d55">Signé</span>';
     if (q.sign_status === 'envoye') return '<span class="badge" style="--c:#7c5cc4">En signature</span>';
+    if (q.status === 'envoye' && infoSent(q)) return '<span class="badge" style="--c:#5a6472">Pour information</span>';
     return '';
   }
 
@@ -1039,7 +1082,10 @@
       body += '<p class="center">Le client recevra un lien pour <b>lire et signer le devis</b> sur son téléphone. Le lien est valable 30 jours.</p>' +
         (cgv && cgv.path ? '<label class="check-line center-line"><input type="checkbox" id="with-cgv" checked> Joindre les conditions générales de vente (signées avec le devis)</label>'
           : (S.isAdmin() ? '<p class="muted small center">Astuce : déposez vos CGV dans Réglages pour qu’elles soient signées avec le devis.</p>' : '')) +
-        '<div class="pay-actions"><button class="btn btn-primary btn-lg" data-q="send">Envoyer pour signature</button></div>';
+        '<div class="pay-actions"><button class="btn btn-primary btn-lg" data-q="send">Envoyer pour signature</button></div>' +
+        '<p class="center muted small">' + (infoSent(q) ? 'Déjà envoyé pour information ' + esc(relTime(infoSent(q))) + '. Pour changer le prix : « Modifier le contenu ».' : 'Le prix n\'est pas encore définitif ? Envoyez-le juste pour donner une idée :') + '</p>' +
+        '<div class="pay-actions"><button class="btn btn-ghost" data-q="info">' + (infoSent(q) ? 'Renvoyer' : 'Envoyer') + ' pour information (sans signature)</button></div>';
+
     } else {
       const url = signUrl(q);
       const sms = 'Bonjour ' + c.name + ', voici votre devis ' + (q.reference || '') + ' (' + fmtQuote(q) + ') à consulter et signer en ligne : ' + url + ' ' + company().name;
@@ -1080,6 +1126,7 @@
         after: () => quoteSmsBackup(q, c)
       }));
 
+      on('info', () => quoteInfoSheet(q, c));
       on('send', async () => {
         const now = new Date();
         const btn = root.querySelector('[data-q=send]'); btn.disabled = true; btn.textContent = 'Préparation du document…';
@@ -1284,7 +1331,7 @@
     html += '<div class="qactions">' +
       '<button class="btn btn-ghost" data-action="q-preview">Aperçu PDF</button>' +
       '<button class="btn btn-ghost" data-action="q-save">Enregistrer le brouillon</button>' +
-      '<button class="btn btn-primary btn-lg" data-action="q-finalize">Valider et envoyer pour signature</button></div>';
+      '<button class="btn btn-primary btn-lg" data-action="q-finalize">Valider et envoyer</button></div>';
     return html;
   }
 
@@ -3797,7 +3844,7 @@
         editor = null;
         location.hash = '#/clients/' + row.client_id;
         setTimeout(() => quoteSheet(row), 150);
-      } catch (e) { el.disabled = false; el.textContent = 'Valider et envoyer pour signature'; }
+      } catch (e) { el.disabled = false; el.textContent = 'Valider et envoyer'; }
     },
     'q-download': async (el) => {
       const q = S.data.quotes.find((x) => x.id === el.dataset.quote);

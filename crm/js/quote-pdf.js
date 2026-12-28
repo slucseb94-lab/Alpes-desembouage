@@ -242,6 +242,13 @@
     if (isInv) {
       if (y < 90) continuedHeader();
       txt('Merci pour votre confiance.', M, y - 14, { font: bold, size: 11, color: navy });
+    } else if (opts && opts.info) {
+      // Envoyé pour donner une idée du prix : pas de cadre « bon pour accord »
+      if (y - 60 < 66) continuedHeader();
+      y -= 12;
+      box(M, y, R - M, 46, light);
+      txt('Devis transmis pour information, à ne pas signer.', M + pad, y - 19, { font: bold, size: 11, color: navy });
+      txt('Le devis définitif vous sera envoyé ensuite, à signer en ligne.', M + pad, y - 34, { size: 9.5, color: gray });
     } else {
     if (y - 104 < 66) continuedHeader();
     y -= 12;
