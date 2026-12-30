@@ -1,7 +1,7 @@
 // CRM Alpes Désembouage — interface (routeur, vues, formulaires).
 (function () {
   const S = window.Store;
-  const APP_VERSION = '54 — devis en simple PDF';
+  const APP_VERSION = '55 — rendez-vous sur plusieurs jours';
 
   // ================================================================ référentiels
   const STATUS = {
@@ -56,6 +56,30 @@
   const EMITTERS = ['Radiateurs', 'Plancher chauffant', 'Mixte'];
   const DURATIONS = { 30: '30 min', 60: '1 h', 90: '1 h 30', 120: '2 h', 180: '3 h', 240: '4 h', 300: '5 h', 480: 'Journée' };
   const SERVICE_TYPES = ['desembouage', 'entretien'];
+
+  // ---------------------------------------------------------------- rendez-vous sur plusieurs jours
+  // La durée enregistrée va du début du premier jour à la fin du dernier : le calendrier iPhone affiche donc tout le chantier.
+  const apptEnd = (a) => new Date(new Date(a.start_at).getTime() + (Number(a.duration_min) || 60) * 60000);
+  const apptLastDay = (a) => { const e = new Date(apptEnd(a).getTime() - 1); e.setHours(0, 0, 0, 0); return e; };
+  // Même heure que le début, reportée au jour donné
+  const sameTimeOn = (startIso, day) => { const s = new Date(startIso), d = new Date(day); d.setHours(s.getHours(), s.getMinutes(), 0, 0); return d; };
+  // Durée de travail du dernier jour (= durée du rendez-vous s'il tient sur un seul jour)
+  const apptDayMin = (a) => Math.round((apptEnd(a) - sameTimeOn(a.start_at, apptLastDay(a))) / 60000);
+  // Jours travaillés, au format AAAA-MM-JJ. Du vendredi au lundi, le week-end n'est pas compté.
+  function apptDays(a) {
+    const s = new Date(a.start_at), last = apptLastDay(a), we = (d) => d.getDay() % 6 === 0;
+    const skip = !we(s) && !we(last), out = [];
+    for (let d = new Date(s.getFullYear(), s.getMonth(), s.getDate()); d <= last; d = addDays(d, 1)) if (!skip || !we(d)) out.push(ymd(d));
+    return out.length ? out : [ymd(s)];
+  }
+  const longDay = (d) => d.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' });
+  // « lundi 5 janvier », « lundi 5 janvier et le mardi 6 janvier », « lundi 5 janvier (jusqu'au jeudi 8 janvier) »
+  function apptDateText(a) {
+    const n = apptDays(a).length, first = longDay(new Date(a.start_at));
+    return n === 1 ? first : n === 2 ? first + ' et le ' + longDay(apptLastDay(a)) : first + ' (jusqu\'au ' + longDay(apptLastDay(a)) + ')';
+  }
+  const apptTouches = (a, from, to) => new Date(a.start_at) < to && apptLastDay(a) >= from;
+  const byHour = (x, y) => fmtTime(x.start_at).localeCompare(fmtTime(y.start_at));
 
   const DEFAULT_TEMPLATES = {
     rappel: { label: 'Rappel de rendez-vous', text: 'Bonjour {nom}, nous vous rappelons votre rendez-vous ({type}) le {date} à {heure}. En cas d\'empêchement, merci de répondre à ce SMS. {entreprise}' },
@@ -212,7 +236,7 @@
     const tech = a && profile(a.technician_id);
     const vars = {
       nom: c.name || '',
-      date: a ? new Date(a.start_at).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' }) : '',
+      date: a ? apptDateText(a) : '',
       heure: a ? fmtTime(a.start_at).replace(':', 'h') : '',
       type: a ? (APPT_TYPES[a.type] || '').toLowerCase() : '',
       technicien: tech ? tech.full_name.replace(/\s*\(.*\)$/, '') : (S.user ? S.user.full_name : ''),
@@ -445,7 +469,8 @@
       .sort((x, y) => x.start_at.localeCompare(y.start_at))[0];
     if (!a) return { text: 'le … entre … et …', found: false };
     const d = new Date(a.start_at), h = (x) => x.getHours() + 'h' + (x.getMinutes() ? pad(x.getMinutes()) : '');
-    return { text: 'le ' + d.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' }) + ' entre ' + h(d) + ' et ' + h(new Date(d.getTime() + 15 * 60000)), found: true };
+    return { text: 'le ' + d.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' }) + ' entre ' + h(d) + ' et ' + h(new Date(d.getTime() + 15 * 60000)) +
+      (apptDays(a).length > 1 ? ', jusqu\'au ' + longDay(apptLastDay(a)) + ' (' + apptDays(a).length + ' jours)' : ''), found: true };
   }
 
   function fillQuoteEmail(tpl, q, c, rdv) {
@@ -486,7 +511,7 @@
     return 'Bonjour,\n\nJe vous confirme notre rendez-vous pour le désembouage de votre circuit de chauffage' + (el ? ' (' + el.long + ')' : '') + ' :\n\n' +
       '- Date : le ' + d.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' }) + ', arrivée entre ' + h(d) + ' et ' + h(new Date(d.getTime() + 15 * 60000)) + '\n' +
       (addr ? '- Adresse : ' + addr + '\n' : '') +
-      '- Durée : ' + (n > 10 ? 'prévoyez une bonne partie de la journée' : 'environ une demi-journée') + '\n\n' +
+      '- Durée : ' + (apptDays(a).length > 1 ? apptDays(a).length + ' jours, le ' + apptDateText(a) : n > 10 ? 'prévoyez une bonne partie de la journée' : 'environ une demi-journée') + '\n\n' +
       'Pour le bon déroulement de l\'intervention, merci de prévoir un accès libre aux radiateurs' + (el && /boucle/.test(el.long) ? ', au collecteur du plancher chauffant' : '') + ' et à la chaudière, ' +
       'une prise électrique et un point d\'eau à proximité, ainsi que la présence d\'une personne majeure pendant l\'intervention.\n\n' +
       'En cas d\'empêchement, merci de me prévenir au moins 48 heures à l\'avance au ' + company().phone + '.\n\n' +
@@ -606,7 +631,7 @@
       crm_id: a.id, gcal_id: a.gcal_event_id || null,
       title: (a.status === 'termine' ? '✓ ' : '') + (APPT_TYPES[a.type] || 'Rendez-vous') + ' — ' + (c.name || 'Client') + (el ? ' (' + el.short + ')' : ''),
       start: start.toISOString(), end: end.toISOString(), location: fullAddress(c),
-      description: [el ? 'À désembouer : ' + el.long : '', c.phone ? 'Tél. ' + c.phone : '', 'Statut : ' + (APPT_STATUS[a.status] || {}).label, a.notes ? 'Consignes : ' + a.notes : '',
+      description: [apptDays(a).length > 1 ? 'Chantier sur ' + apptDays(a).length + ' jours' : '', el ? 'À désembouer : ' + el.long : '', c.phone ? 'Tél. ' + c.phone : '', 'Statut : ' + (APPT_STATUS[a.status] || {}).label, a.notes ? 'Consignes : ' + a.notes : '',
         'Fiche CRM : ' + location.origin + location.pathname.replace(/index\.html$/, '') + '#/clients/' + c.id].filter(Boolean).join('\n')
     };
   }
@@ -790,6 +815,7 @@
       if (opts.after) opts.after(res);
     });
     modal.showModal();
+    if (opts.bind) opts.bind(form);
     if (opts.fields.some((x) => x.name === 'address')) bindAddressAutocomplete(modal);
     const first = form.querySelector('input:not([type=hidden]), select, textarea');
     if (first && window.matchMedia('(min-width: 700px)').matches) first.focus();
@@ -880,6 +906,11 @@
   }
 
   function editAppointment(a, preset) {
+    const base = a || preset || {}, multi = base.start_at && apptDays(base).length > 1;
+    const dayMin = base.start_at && base.duration_min ? apptDayMin(base) : Number(base.duration_min) || 60;
+    const durations = Object.entries(DURATIONS).map(([k, l]) => [Number(k), l]);
+    // Durée hors liste (rendez-vous étiré sur l'iPhone) : on la garde telle quelle
+    if (!DURATIONS[dayMin]) durations.push([dayMin, dayMin > 0 ? Math.floor(dayMin / 60) + ' h ' + pad(dayMin % 60) : 'Fin à ' + fmtTime(apptEnd(base).toISOString())]);
     const clients = S.data.clients.slice().sort((x, y) => x.name.localeCompare(y.name, 'fr'));
     if (!a && !clients.length) { toast("Créez d'abord une fiche client.", true); return; }
     const fields = [
@@ -887,7 +918,8 @@
       { name: 'type', label: "Type d'intervention", type: 'select', options: APPT_TYPES, half: true },
       { name: 'status', label: 'Statut', type: 'select', options: Object.fromEntries(Object.entries(APPT_STATUS).map(([k, v]) => [k, v.label])), half: true },
       { name: 'start_at', label: 'Date et heure', type: 'datetime-local', required: true, half: true },
-      { name: 'duration_min', label: 'Durée', type: 'select', options: DURATIONS, half: true }
+      { name: 'last_day', label: 'Dernier jour (si plusieurs jours)', type: 'date', half: true, hint: 'Laissez vide pour un rendez-vous sur un seul jour.' },
+      { name: 'duration_min', label: 'Durée par jour', type: 'select', options: Object.fromEntries(durations), half: true }
     ];
     if (S.isAdmin()) fields.push({ name: 'technician_id', label: 'Technicien', type: 'select', options: Object.fromEntries(technicians().map((p) => [p.id, p.full_name])) });
     if (S.isAdmin()) fields.push({ name: 'amount_due', label: 'Montant à encaisser sur place (€ TTC)', type: 'number', step: '0.01', inputmode: 'decimal', hint: 'Pré-rempli pour le technicien au moment d’encaisser.' });
@@ -896,9 +928,28 @@
     openForm({
       title: a ? 'Modifier le rendez-vous' : 'Nouveau rendez-vous',
       fields,
-      values: a || Object.assign({ type: 'visite', status: 'planifie', start_at: def.toISOString(), duration_min: 60, technician_id: S.user.id }, preset || {}),
+      values: Object.assign({ type: 'visite', status: 'planifie', start_at: def.toISOString(), technician_id: S.user.id }, base, { duration_min: dayMin, last_day: multi ? ymd(apptLastDay(base)) : '' }),
+      bind: (form) => {
+        const start = form.elements.start_at, last = form.elements.last_day, dur = form.elements.duration_min;
+        let prev = start.value.slice(0, 10);
+        // Un chantier de plusieurs jours se fait en journées complètes, sauf choix contraire
+        last.addEventListener('change', () => { if (last.value > start.value.slice(0, 10) && Number(dur.value) < 300) dur.value = '480'; });
+        // Rendez-vous décalé : le dernier jour suit
+        start.addEventListener('change', () => {
+          const day = start.value.slice(0, 10);
+          if (!day) return;
+          if (last.value && prev) last.value = ymd(addDays(parseYmd(last.value), Math.round((parseYmd(day) - parseYmd(prev)) / 86400000)));
+          prev = day;
+        });
+      },
       onSubmit: async (v) => {
+        const lastDay = v.last_day;
+        delete v.last_day;
         v.duration_min = Number(v.duration_min);
+        if (lastDay && lastDay < ymd(new Date(v.start_at))) throw new Error('Le dernier jour est avant le premier jour du rendez-vous.');
+        if (lastDay) v.duration_min += Math.round((sameTimeOn(v.start_at, parseYmd(lastDay)) - new Date(v.start_at)) / 60000);
+        if (v.duration_min <= 0) throw new Error('Choisissez la durée du rendez-vous.');
+        const lasts = apptDays(v).length > 1 ? ' (' + apptDays(v).length + ' jours, jusqu’au ' + fmtDate(ymd(apptLastDay(v))) + ')' : '';
         if (a) {
           const row = await S.update('appointments', a.id, v);
           toast('Rendez-vous mis à jour'); warnWithdrawal(v.client_id, v.start_at);
@@ -910,7 +961,7 @@
           if (gcalId) { v.gcal_event_id = gcalId; delete calExternal[gcalId]; }
           const row = await S.insert('appointments', v);
           calPush(row);
-          await logActivity(v.client_id, 'note', 'RDV planifié : ' + APPT_TYPES[v.type] + ' le ' + fmtDate(v.start_at) + ' à ' + fmtTime(v.start_at));
+          await logActivity(v.client_id, 'note', 'RDV planifié : ' + APPT_TYPES[v.type] + ' le ' + fmtDate(v.start_at) + ' à ' + fmtTime(v.start_at) + lasts);
           const c = client(v.client_id);
           // Un rendez-vous planifié pour un prospect le fait passer en « RDV confirmé »
           if (c && ['nouveau', 'contacte', 'devis'].includes(c.status)) await setClientStatus(c, 'rdv', 'RDV planifié le ' + fmtDate(v.start_at));
@@ -1424,7 +1475,7 @@
 
   function lastServiceDate(clientId) {
     const a = S.data.appointments.filter((x) => x.client_id === clientId && x.status === 'termine').sort((x, y) => y.start_at.localeCompare(x.start_at))[0];
-    return a ? ymd(new Date(a.start_at)) : ymd(new Date());
+    return a ? ymd(apptLastDay(a)) : ymd(new Date());
   }
 
   function startInvoiceEditor(key, inv, opts) {
@@ -2025,7 +2076,7 @@
 
   function jobRow(j) {
     const st = JOB_STAGES[j.stage];
-    const rdv = j.appt ? fmt(j.appt.start_at, { weekday: 'short', day: 'numeric', month: 'short' }) + ' à ' + fmtTime(j.appt.start_at) : '—';
+    const rdv = j.appt ? fmt(j.appt.start_at, { weekday: 'short', day: 'numeric', month: 'short' }) + ' à ' + fmtTime(j.appt.start_at) + (apptDays(j.appt).length > 1 ? ' (' + apptDays(j.appt).length + ' jours)' : '') : '—';
     const actions = {
       a_planifier: '<button class="btn btn-primary btn-sm" data-action="job-plan" data-client="' + j.c.id + '">' + icon('calendar') + 'Planifier</button>',
       planifie: '<button class="btn btn-primary btn-sm" data-action="job-done" data-appt="' + (j.appt && j.appt.id) + '">' + icon('check') + 'Intervention faite</button>',
@@ -2311,10 +2362,12 @@
     const c = client(a.client_id) || { name: 'Client inconnu' };
     const tech = profile(a.technician_id);
     const showDate = opts && opts.showDate;
+    const days = apptDays(a), nth = opts && opts.day ? days.indexOf(opts.day) + 1 : 0;
+    const span = days.length < 2 ? '' : (nth ? 'Jour ' + nth + '/' + days.length : days.length + ' jours') + ' · ';
     return '<a class="appt' + (a.status === 'annule' ? ' appt-cancel' : '') + '" href="#/rdv/' + a.id + '" style="--tc:' + (tech ? tech.color : '#5a6472') + '">' +
       '<div class="appt-time">' + (showDate ? '<b>' + esc(fmt(a.start_at, { day: 'numeric', month: 'short' })) + '</b>' : '') + esc(fmtTime(a.start_at)) + '</div>' +
       '<div class="appt-main"><div class="appt-title">' + esc(c.name) + '</div>' +
-      '<div class="appt-sub">' + esc(APPT_TYPES[a.type]) + (c.city ? ' · ' + esc(c.city) : '') + (S.isAdmin() && tech ? ' · ' + esc(tech.full_name) : '') + '</div></div>' +
+      '<div class="appt-sub">' + (span ? '<b>' + span + '</b>' : '') + esc(APPT_TYPES[a.type]) + (c.city ? ' · ' + esc(c.city) : '') + (S.isAdmin() && tech ? ' · ' + esc(tech.full_name) : '') + '</div></div>' +
       badge(APPT_STATUS, a.status) + '</a>';
   }
 
@@ -2359,7 +2412,7 @@
   // ================================================================ vues
   function viewDashboard() {
     const now = new Date();
-    const today = S.data.appointments.filter((a) => sameDay(new Date(a.start_at), now) && a.status !== 'annule').sort((a, b) => a.start_at.localeCompare(b.start_at));
+    const today = S.data.appointments.filter((a) => apptDays(a).includes(ymd(now)) && a.status !== 'annule').sort(byHour);
     const upcoming = S.data.appointments.filter((a) => new Date(a.start_at) > now && !sameDay(new Date(a.start_at), now) && a.status !== 'annule')
       .sort((a, b) => a.start_at.localeCompare(b.start_at)).slice(0, 6);
     const hello = 'Bonjour ' + esc(S.user.full_name.replace(/\s*\(.*\)$/, ''));
@@ -2373,7 +2426,7 @@
       const decided = S.data.quotes.filter((q) => q.status !== 'envoye');
       const won = decided.filter((q) => q.status === 'accepte');
       const weekStart = startOfWeek(now), weekEnd = addDays(weekStart, 7);
-      const week = S.data.appointments.filter((a) => { const d = new Date(a.start_at); return d >= weekStart && d < weekEnd && a.status !== 'annule'; });
+      const week = S.data.appointments.filter((a) => apptTouches(a, weekStart, weekEnd) && a.status !== 'annule');
       html += '<div class="kpis">' +
         kpi('Prospects actifs', prospects.length, '#/pipeline') +
         kpi('Devis en attente', pending.length, '#/pipeline', fmtMoney(pending.reduce((s, q) => s + toEur(q, q.amount), 0))) +
@@ -2382,7 +2435,7 @@
     }
 
     html += '<div class="grid-2">';
-    html += card("Aujourd'hui", today.length ? '<div class="list">' + today.map((a) => apptRow(a)).join('') + '</div>' : empty('Aucun rendez-vous aujourd\'hui.'),
+    html += card("Aujourd'hui", today.length ? '<div class="list">' + today.map((a) => apptRow(a, { day: ymd(now) })).join('') + '</div>' : empty('Aucun rendez-vous aujourd\'hui.'),
       S.isAdmin() ? '<button class="btn btn-ghost btn-sm" data-action="new-appt">' + icon('plus') + 'RDV</button>' : '');
 
     // Rappels programmés pour aujourd'hui ou en retard
@@ -2585,10 +2638,7 @@
     const start = params.get('w') ? startOfWeek(parseYmd(params.get('w'))) : startOfWeek(new Date());
     const techFilter = params.get('t') || '';
     const end = addDays(start, 7);
-    const list = S.data.appointments.filter((a) => {
-      const d = new Date(a.start_at);
-      return d >= start && d < end && (!techFilter || a.technician_id === techFilter);
-    }).sort((a, b) => a.start_at.localeCompare(b.start_at));
+    const list = S.data.appointments.filter((a) => apptTouches(a, start, end) && (!techFilter || a.technician_id === techFilter)).sort((a, b) => a.start_at.localeCompare(b.start_at));
     const label = start.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' }) + ' – ' + addDays(start, 6).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', year: 'numeric' });
     const q = (w, t) => '#/agenda?w=' + ymd(w) + (t ? '&t=' + t : '');
 
@@ -2609,7 +2659,7 @@
     html += '<div class="week" data-from="' + start.toISOString() + '" data-to="' + end.toISOString() + '">';
     for (let i = 0; i < 7; i++) {
       const d = addDays(start, i);
-      const items = list.filter((a) => sameDay(new Date(a.start_at), d));
+      const items = list.filter((a) => apptDays(a).includes(ymd(d))).sort(byHour);
       const extItems = ext.filter((ev) => sameDay(new Date(ev.start), d)).sort((x, y) => x.start.localeCompare(y.start));
       const isToday = sameDay(d, new Date());
       const isPast = new Date(ymd(d) + 'T23:59') < new Date();
@@ -2617,7 +2667,7 @@
       html += '<div class="day' + (isToday ? ' today' : '') + (isPast ? ' past' : '') + '">' +
         '<div class="day-head"><span>' + esc(fmtDay(d)) + '</span>' +
         (S.isAdmin() ? '<button class="icon-btn sm" data-action="new-appt-day" data-day="' + ymd(d) + '" aria-label="Ajouter un RDV">' + icon('plus') + '</button>' : '') + '</div>' +
-        (items.length || extItems.length ? items.map((a) => apptRow(a)).join('') + extItems.map(extRow).join('') : '<p class="day-empty">—</p>') + '</div>';
+        (items.length || extItems.length ? items.map((a) => apptRow(a, { day: ymd(d) })).join('') + extItems.map(extRow).join('') : '<p class="day-empty">—</p>') + '</div>';
     }
     html += '</div>';
     return html;
@@ -2759,7 +2809,8 @@
     const c = client(a.client_id) || { id: a.client_id, name: 'Client', country: 'FR' };
     const tech = profile(a.technician_id);
     const end = new Date(new Date(a.start_at).getTime() + a.duration_min * 60000);
-    const when = new Date(a.start_at).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' }) + ' · ' + fmtTime(a.start_at) + ' – ' + fmtTime(end.toISOString());
+    const nDays = apptDays(a).length;
+    const when = longDay(new Date(a.start_at)) + ' · ' + fmtTime(a.start_at) + (nDays > 1 ? ' → ' + longDay(apptLastDay(a)) + ' · ' : ' – ') + fmtTime(end.toISOString()) + (nDays > 1 ? ' (' + nDays + ' jours)' : '');
 
     const steps = {
       planifie: [['confirme', 'Confirmer le RDV', 'rappel'], ['en_route', 'Je suis en route', 'en_route']],
@@ -3102,7 +3153,7 @@
   const upcomingAppts = (days, exceptClient) => {
     const from = new Date(); from.setHours(0, 0, 0, 0);
     const to = addDays(from, days);
-    return S.data.appointments.filter((a) => a.status !== 'annule' && a.client_id && a.client_id !== exceptClient && new Date(a.start_at) >= from && new Date(a.start_at) < to)
+    return S.data.appointments.filter((a) => a.status !== 'annule' && a.client_id && a.client_id !== exceptClient && apptTouches(a, from, to))
       .sort((a, b) => a.start_at.localeCompare(b.start_at));
   };
   // Clients à caser : devis signés sans rendez-vous, et (option) devis envoyés en attente
@@ -3127,10 +3178,13 @@
     const days = {};
     appts.forEach((a) => {
       const p = pos.get(a.client_id);
-      const k = ymd(new Date(a.start_at));
-      const d = days[k] = days[k] || { k, best: null, am: false, pm: false };
-      if (isMorning(a.start_at)) d.am = true; else d.pm = true;
-      if (p) { const dist = km(here, p); if (!d.best || dist < d.best.dist) d.best = { dist, a, city: (client(a.client_id) || {}).city || p.city }; }
+      const worked = apptDays(a);
+      worked.filter((k) => k >= ymd(new Date())).forEach((k) => {
+        const d = days[k] = days[k] || { k, best: null, am: false, pm: false };
+        if (worked.length > 1 || isMorning(a.start_at)) d.am = true;
+        if (worked.length > 1 || !isMorning(a.start_at)) d.pm = true;
+        if (p) { const dist = km(here, p); if (!d.best || dist < d.best.dist) d.best = { dist, a, city: (client(a.client_id) || {}).city || p.city }; }
+      });
     });
     const near = Object.values(days).filter((d) => d.best && d.best.dist <= 35).sort((x, y) => x.k.localeCompare(y.k)).slice(0, 8);
     const free = (d) => (!d.am ? 'matin libre' : !d.pm ? 'après-midi libre' : 'journée déjà chargée');
@@ -3193,7 +3247,7 @@
   async function initMap(box) {
     try { await loadLeaflet(); } catch (e) { box.innerHTML = '<p class="error pad">' + esc(e.message) + '</p>'; return; }
     const [from, to] = mapRange(box.dataset.range);
-    const appts = S.data.appointments.filter((a) => a.status !== 'annule' && a.client_id && new Date(a.start_at) >= from && new Date(a.start_at) < to).sort((a, b) => a.start_at.localeCompare(b.start_at));
+    const appts = S.data.appointments.filter((a) => a.status !== 'annule' && a.client_id && apptTouches(a, from, to)).sort((a, b) => a.start_at.localeCompare(b.start_at));
     const plan = toPlanClients();
     box.innerHTML = '<p class="muted pad">Placement des adresses…</p>';
     const pos = await geocodeMany(appts.map((a) => client(a.client_id)).concat(plan.map((x) => x.c)));
@@ -3208,12 +3262,12 @@
 
     const byDay = {};
     appts.forEach((a) => {
-      const c = client(a.client_id), p = pos.get(a.client_id), d = new Date(a.start_at), k = ymd(d);
-      (byDay[k] = byDay[k] || []).push(a);
+      const c = client(a.client_id), p = pos.get(a.client_id), d = new Date(a.start_at);
+      apptDays(a).filter((k) => k >= ymd(from) && parseYmd(k) < to).forEach((k) => (byDay[k] = byDay[k] || []).push(a));
       if (!p) { missing.push(c); return; }
       const color = DAY_COLORS[d.getDay()];
       const icn = L.divIcon({ className: '', html: '<span class="map-pin" style="--c:' + color + '">' + d.getDate() + '</span>', iconSize: [30, 30], iconAnchor: [15, 15] });
-      L.marker([p.lat, p.lng], { icon: icn }).addTo(layers.appts).bindPopup('<b>' + esc(c.name) + '</b><br>' + esc(d.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' })) + ' à ' + esc(fmtTime(a.start_at)) +
+      L.marker([p.lat, p.lng], { icon: icn }).addTo(layers.appts).bindPopup('<b>' + esc(c.name) + '</b><br>' + esc(apptDateText(a)) + ' à ' + esc(fmtTime(a.start_at)) +
         '<br>' + esc(APPT_TYPES[a.type] || 'Rendez-vous') + els(c) + '<br>' + esc(fullAddress(c)) + '<br><a href="#/clients/' + c.id + '">Fiche</a> · ' + nav(p));
       bounds.push([p.lat, p.lng]);
     });
@@ -3244,10 +3298,10 @@
     };
 
     // Légende : un jour = une couleur ; cliquer un jour zoome dessus et liste les clients à caser autour
-    $('#map-days').innerHTML = '<h4 class="map-h">Vos journées</h4>' + (Object.keys(byDay).length ? Object.entries(byDay).map(([k, list]) => {
+    $('#map-days').innerHTML = '<h4 class="map-h">Vos journées</h4>' + (Object.keys(byDay).length ? Object.entries(byDay).sort((x, y) => x[0].localeCompare(y[0])).map(([k, list]) => {
       const d = parseYmd(k);
       const towns = [...new Set(list.map((a) => (client(a.client_id) || {}).city).filter(Boolean))].join(', ');
-      const am = list.some((a) => isMorning(a.start_at)), pm = list.some((a) => !isMorning(a.start_at));
+      const am = list.some((a) => apptDays(a).length > 1 || isMorning(a.start_at)), pm = list.some((a) => apptDays(a).length > 1 || !isMorning(a.start_at));
       return '<button class="map-day" data-day="' + k + '"><span class="map-pin sm" style="--c:' + DAY_COLORS[d.getDay()] + '">' + d.getDate() + '</span><span><b>' + esc(d.toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short' })) + '</b> · ' + esc(towns || '—') +
         '<small>' + (!am ? 'matin libre' : !pm ? 'après-midi libre' : 'journée pleine') + '</small></span></button>';
     }).join('') : '<p class="muted small">Aucun rendez-vous sur cette période.</p>') +
@@ -3682,7 +3736,7 @@
           const p = await S.insert('payments', { client_id: j.c.id, appointment_id: j.appt ? j.appt.id : null, amount: Math.round(v.amount * 100) / 100, method: v.method, status: 'en_attente',
             reference: j.q ? payRef(j.q) : newReference(), description: 'Désembouage — ' + j.c.name, created_by: S.user.id });
           await S.update('payments', p.id, { status: 'paye', paid_at: new Date(v.date + 'T12:00:00').toISOString() });
-          if (j.appt && j.appt.status !== 'termine' && new Date(j.appt.start_at) < new Date()) await finishAppointment(j.appt);
+          if (j.appt && j.appt.status !== 'termine' && new Date(j.appt.start_at) < new Date() && apptLastDay(j.appt) <= new Date()) await finishAppointment(j.appt);
           await logActivity(j.c.id, 'note', 'Paiement reçu (' + PAY_METHODS[v.method].toLowerCase() + ') : ' + fmtMoney2(v.amount) + ' — facture à faire');
           await setClientStatus(client(j.c.id), 'termine', 'payé, facture à faire');
           toast('Chantier payé : la facture reste à faire');
@@ -3913,9 +3967,8 @@
       const text = (ev.title || '') + ' ' + (ev.description || '') + ' ' + (ev.location || '');
       const c = guessClient(text);
       const dur = Math.round((new Date(ev.end) - new Date(ev.start)) / 60000);
-      const durKey = Object.keys(DURATIONS).map(Number).reduce((best, k) => (Math.abs(k - dur) < Math.abs(best - dur) ? k : best), 60);
       editAppointment(null, {
-        client_id: c ? c.id : '', start_at: ev.start, duration_min: durKey, type: guessType(text), status: 'confirme',
+        client_id: c ? c.id : '', start_at: ev.start, duration_min: Math.max(15, dur), type: guessType(text), status: 'confirme',
         technician_id: calCfg().profile_id, notes: [ev.title, ev.description].filter(Boolean).join('\n'), gcal_event_id: ev.id
       });
       if (!c) setTimeout(() => toast('Client non reconnu : choisissez-le dans la liste (ou créez sa fiche d’abord).', true), 300);
